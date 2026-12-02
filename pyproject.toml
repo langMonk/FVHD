@@ -26,6 +26,14 @@ build-backend = "hatchling.build"
 packages = ["fvhd", "knn"]
 
 [dependency-groups]
+benchmark = [
+    "opentsne>=1.0.4",
+    "pacmap>=0.9.1",
+    "umap-learn>=0.6.0",
+]
+benchmark-trimap = [
+    "trimap>=1.2.0",
+]
 dev = [
     "pytest>=8.3.4",
     "ruff>=0.9.0",
