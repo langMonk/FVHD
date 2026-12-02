@@ -7,6 +7,8 @@ from sklearn.neighbors import NearestNeighbors
 from torch import Tensor
 from torch.optim import Optimizer
 
+from knn import drop_self
+
 from .config import FVHDConfig
 
 
@@ -151,6 +153,7 @@ class FVHD(BaseEstimator, TransformerMixin):
                 nn_idx = graph.indexes
 
         if nn_idx is not None:
+            nn_idx = drop_self(nn_idx, self.nn)
             if mutual_idx is None and self.mutual_neighbors_epochs:
                 _, _, mutual_idx, _ = self._compute_graphs(X_np, precomputed_nn=nn_idx)
         else:
@@ -159,7 +162,7 @@ class FVHD(BaseEstimator, TransformerMixin):
         x_data = torch.tensor(X_np, dtype=torch.float32).to(self.device)
         self._n_samples = x_data.shape[0]
 
-        nn_tensor = torch.tensor(nn_idx[:, : self.nn].astype(np.int32)).to(self.device)
+        nn_tensor = torch.tensor(nn_idx.astype(np.int32)).to(self.device)
 
         if rn_idx is not None:
             rn_tensor = torch.tensor(rn_idx[:, : self.rn].astype(np.int32)).to(self.device)
@@ -192,9 +195,9 @@ class FVHD(BaseEstimator, TransformerMixin):
 
         if precomputed_nn is None:
             nbrs = NearestNeighbors(
-                n_neighbors=self.nn + 1, metric=self.metric, n_jobs=self.n_jobs
+                n_neighbors=self.nn, metric=self.metric, n_jobs=self.n_jobs
             ).fit(X)
-            distances, indexes = nbrs.kneighbors(X)
+            distances, indexes = nbrs.kneighbors()
         else:
             indexes = precomputed_nn
             distances = np.zeros_like(indexes, dtype=np.float32)
@@ -204,10 +207,10 @@ class FVHD(BaseEstimator, TransformerMixin):
 
         mutual_mask = adj_matrix & adj_matrix.T
 
-        mutual_indexes = np.zeros((n_samples, self.nn + 1), dtype=np.int64)
-        mutual_distances = np.zeros((n_samples, self.nn + 1), dtype=np.float32)
+        mutual_indexes = np.zeros((n_samples, self.nn), dtype=np.int64)
+        mutual_distances = np.zeros((n_samples, self.nn), dtype=np.float32)
 
-        target_count = self.nn + 1
+        target_count = self.nn
 
         for i in range(n_samples):
             mutual_idx = np.where(mutual_mask[i])[0]
