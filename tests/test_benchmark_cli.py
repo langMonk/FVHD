@@ -48,8 +48,7 @@ def test_npz_dataset_is_shuffled_subsampled_and_reduced(tmp_path):
     assert (np.diff(data.labels) < 0).any()
 
 
-def test_fvhd_graph_is_not_reused_for_other_data():
-    """Two datasets of equal shape must not share a cached neighbour graph."""
+def test_datasets_of_equal_shape_do_not_share_a_cached_graph():
     rng = np.random.default_rng(0)
     runner = methods.FVHDRunner()
     for _ in range(3):
@@ -105,8 +104,7 @@ def test_failed_method_is_reported_but_does_not_stop_the_run(tmp_path):
     ("name", "module"),
     [("umap", "umap"), ("opentsne", "openTSNE"), ("pacmap", "pacmap"), ("trimap", "trimap")],
 )
-def test_installed_baselines_work(name, module):
-    """A silently broken baseline would make FVHD look better than it is."""
+def test_installed_baselines_are_not_silently_broken(name, module):
     pytest.importorskip(module)
     data = datasets.load("digits")
     embedding = methods.run(methods.parse(name), data.X, 0, "cpu").embedding

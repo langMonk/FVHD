@@ -1,5 +1,3 @@
-"""Command line entry point. See benchmarks/README.md."""
-
 import argparse
 import json
 import platform
@@ -38,13 +36,15 @@ def _git(*arguments: str) -> str:
     return result.stdout.strip()
 
 
+def _package_has_local_changes() -> bool:
+    return bool(_git("status", "--porcelain", "--", "fvhd", "knn"))
+
+
 def _metadata() -> dict[str, Any]:
-    """Describe the code and environment. Deliberately leaves out host and user names."""
     return {
         "fvhd": version("fvhd"),
         "commit": _git("rev-parse", "HEAD"),
-        # Only the measured package counts, not the benchmark code
-        "dirty": bool(_git("status", "--porcelain", "--", "fvhd", "knn")),
+        "dirty": _package_has_local_changes(),
         "python": platform.python_version(),
         "torch": torch.__version__,
         "platform": f"{platform.system()} {platform.machine()}",
@@ -100,7 +100,7 @@ def run(args: argparse.Namespace) -> int:
                 try:
                     outcome = methods.run(method, data.X, seed, device)
                     evaluation = evaluator(outcome.embedding)
-                except Exception as error:  # one failing method must not lose a long run
+                except Exception as error:
                     failures += 1
                     entry |= {"error": f"{type(error).__name__}: {error}", "scores": {}}
                     summary = entry["error"]
@@ -125,7 +125,10 @@ def run(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m benchmarks", description=__doc__)
+    parser = argparse.ArgumentParser(
+        prog="python -m benchmarks",
+        description="Measure embedding quality and speed. See benchmarks/README.md.",
+    )
     commands = parser.add_subparsers(dest="command", required=True)
 
     runner = commands.add_parser("run", help="embed, score and write a result file")

@@ -46,8 +46,7 @@ def test_collapsed_embedding_does_not_look_good(data):
     assert scores["spearman"] == 0.0
 
 
-def test_rank_metrics_match_brute_force():
-    """Compare with the set-based definitions of Q_NX, R_NX and G_NN."""
+def test_rank_metrics_match_set_based_definitions():
     rng = np.random.default_rng(2)
     X, Y, labels = rng.normal(size=(60, 5)), rng.normal(size=(60, 2)), rng.integers(0, 3, 60)
     result = Evaluator(X, labels, anchors=60)(Y)
@@ -110,10 +109,12 @@ def test_invalid_embeddings_are_rejected(data):
 
 
 def test_drop_self_handles_duplicates():
-    # Row 1: self is not first. Row 2: self was pushed out by duplicates.
-    indices = np.array([[0, 1, 2], [0, 1, 2], [0, 1, 3], [3, 2, 1]])
+    self_first = [0, 1, 2]
+    self_second = [0, 1, 2]
+    self_missing = [0, 1, 3]
+    indices = np.array([self_first, self_second, self_missing])
 
-    np.testing.assert_array_equal(drop_self(indices, 2), [[1, 2], [0, 2], [0, 1], [2, 1]])
+    np.testing.assert_array_equal(drop_self(indices, 2), [[1, 2], [0, 2], [0, 1]])
 
 
 def test_class_purity_by_hand():

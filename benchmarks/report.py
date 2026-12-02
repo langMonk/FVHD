@@ -1,5 +1,3 @@
-"""Turn benchmark result files into Markdown tables."""
-
 import json
 from pathlib import Path
 from typing import Any
@@ -29,16 +27,11 @@ def _mean_std(values: list[float | None]) -> str:
 
 
 def _median(values: list[float | None]) -> str:
-    """Median time. The first run of a method can include just-in-time compilation."""
     present = [value for value in values if value is not None]
     return f"{np.median(present):.1f}" if present else "–"
 
 
 def markdown(paths: list[Path]) -> str:
-    """
-    Render one table per dataset. With several files, rows are labelled with the file
-    name, so that two versions can be compared side by side.
-    """
     results = {path.stem: json.loads(path.read_text()) for path in paths}
     lines: list[str] = []
 

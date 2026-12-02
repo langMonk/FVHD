@@ -55,12 +55,15 @@ All are "higher is better".
 
 The rank-based metrics (`Q_NX` to `cont15`) use 1,000 random query points (`--anchors`), each ranked against the whole dataset. Ranking only within a subsample is cheaper, but it changes what "k neighbours" means and gives higher `AUC R_NX` values. The numbers quoted in the first GitHub issues were computed that way, so do not compare them with these.
 
+Distance ties are broken by point index, as in the co-ranking matrix. Datasets are shuffled so that this cannot favour collapsed embeddings of class-sorted data.
+
 ## Timing
 
 - Times are medians over the seeds, because the first run of some methods includes just-in-time compilation.
 - `graph [s]` is the neighbour-graph time, `embed [s]` is the rest. A dash means the method does not report the graph separately, so `embed [s]` includes it.
 - FVHD builds its own graph, once per dataset and `nn`, and reuses it for all seeds.
 - The references run on the CPU with their default settings. UMAP is unseeded, because a fixed seed would limit it to one thread.
+- TriMap gets an exact scikit-learn graph. Its own search uses `annoy`, which returned a single neighbour per query when built from source on Apple silicon.
 
 ## Committed results
 

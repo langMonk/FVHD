@@ -1,16 +1,3 @@
-"""
-Embedding quality metrics used in the FVHD papers, plus global-structure scores.
-
-Rank-based metrics need the rank of every point relative to a query point, which is
-O(N^2) over the full dataset. They are therefore evaluated for a random sample of
-``anchors`` query points, each ranked against *all* N points. This is an unbiased
-estimate of the full metric, unlike ranking within a subsample, which changes what
-"the k nearest neighbours" means.
-
-Ties are broken by point index, as in the definition of the co-ranking matrix. Datasets
-must therefore not be sorted by label; ``benchmarks.datasets`` shuffles them.
-"""
-
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -25,62 +12,43 @@ TRUST_KS = (15, 50)
 PRESERVATION_K = 15
 ANCHOR_BATCH = 64
 HD_RANK_CACHE_BYTES = 2 * 1024**3
+SELF_DISTANCE = -1.0
 
 
 def drop_self(indices: NDArray, k: int) -> NDArray:
-    """
-    Remove each row's own index from a kNN result and keep the first ``k`` entries.
-
-    Self is matched by index, because with duplicated points it is not always in
-    column 0 and may be missing from the row altogether.
-    """
     keep = indices != np.arange(len(indices))[:, None]
     keep[keep.all(axis=1), -1] = False
     return indices[keep].reshape(len(indices), -1)[:, :k]
 
 
 def embedding_neighbors(embedding: NDArray, k: int) -> NDArray:
-    """Exact k nearest neighbours in the embedding, without self."""
     search = NearestNeighbors(n_neighbors=k + 1, n_jobs=-1).fit(embedding)
     return drop_self(search.kneighbors(embedding, return_distance=False), k)
 
 
 def class_purity(neighbors: NDArray, labels: NDArray) -> NDArray:
-    """
-    Neighbour hit cf_k for k = 1..K (Eq. 8 in ICCS 2020).
-
-    Returns an array whose entry ``k - 1`` is the mean fraction of the k nearest
-    embedded neighbours that share the query point's class.
-    """
     same = (labels[neighbors] == labels[:, None]).mean(axis=0)
     return np.cumsum(same) / np.arange(1, neighbors.shape[1] + 1)
 
 
-def _ranks(points: torch.Tensor, queries: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """
-    Rank all points by distance to each query point, with self at rank 0.
-
-    Returns ``(order, rank)``: ``order[q, r]`` is the point at rank r and
-    ``rank[q, j]`` is the rank of point j.
-    """
+def _order_and_rank(
+    points: torch.Tensor, queries: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor]:
     distances = torch.cdist(points[queries], points, compute_mode="donot_use_mm_for_euclid_dist")
-    distances[torch.arange(len(queries)), queries] = -1.0
+    distances[torch.arange(len(queries)), queries] = SELF_DISTANCE
     order = distances.argsort(dim=1, stable=True)
     rank = torch.empty_like(order)
     rank.scatter_(1, order, torch.arange(points.shape[0]).expand_as(order))
     return order, rank
 
 
-def _log_auc(curve: NDArray) -> float:
-    """Area under a curve over k = 1..len(curve), with weights 1/k."""
+def _log_weighted_auc(curve: NDArray) -> float:
     weights = 1.0 / np.arange(1, len(curve) + 1)
     return float((curve * weights).sum() / weights.sum())
 
 
 @dataclass
 class Evaluation:
-    """Scalar scores and the curves behind them."""
-
     scores: dict[str, float]
     r_nx: NDArray
     g_nn: NDArray | None
@@ -89,17 +57,6 @@ class Evaluation:
 
 @dataclass
 class Evaluator:
-    """
-    Scores embeddings of one dataset. High-dimensional ranks are reused between calls.
-
-    Attributes:
-        X: High-dimensional data (N x D), the space the kNN graph was built in.
-        labels: Class labels, or None to skip class-based metrics.
-        anchors: Number of query points for the rank-based metrics.
-        pairs: Number of random pairs/triplets for the global metrics.
-        seed: Seed for choosing anchors, pairs and triplets.
-    """
-
     X: NDArray
     labels: NDArray | None = None
     anchors: int = 1000
@@ -124,7 +81,6 @@ class Evaluator:
         self._hd_near, self._hd_far = self._triplet_distances(np.asarray(self.X))
 
     def __call__(self, embedding: NDArray) -> Evaluation:
-        """Score an embedding (N x n_components)."""
         embedding = np.asarray(embedding, dtype=np.float64)
         if embedding.shape[0] != len(self.X):
             raise ValueError(f"Expected {len(self.X)} points, got {embedding.shape[0]}")
@@ -163,7 +119,7 @@ class Evaluator:
             order = torch.empty_like(rank)
             order.scatter_(1, rank, torch.arange(len(self.X)).expand_as(rank))
             return order, rank
-        order, rank = _ranks(self._points, queries)
+        order, rank = _order_and_rank(self._points, queries)
         if self._cache_ranks:
             self._hd_cache[start] = rank.int()
         return order, rank
@@ -175,44 +131,44 @@ class Evaluator:
         labels = None if self.labels is None else torch.as_tensor(np.asarray(self.labels))
         trust_ks = [k for k in TRUST_KS if 2 * n - 3 * k - 1 > 0 and k < n / 2]
 
-        # shared[k] = number of (anchor, j) pairs inside both k-neighbourhoods but not k-1
-        shared = torch.zeros(n, dtype=torch.int64)
-        gain = torch.zeros(n - 1, dtype=torch.int64)
-        intrusion = dict.fromkeys(trust_ks, 0)
-        extrusion = dict.fromkeys(trust_ks, 0)
+        pairs_by_worst_rank = torch.zeros(n, dtype=torch.int64)
+        class_gain_by_rank = torch.zeros(n - 1, dtype=torch.int64)
+        intrusion_penalty = dict.fromkeys(trust_ks, 0)
+        extrusion_penalty = dict.fromkeys(trust_ks, 0)
 
         for start in range(0, m, ANCHOR_BATCH):
             queries = self._anchors[start : start + ANCHOR_BATCH]
             hd_order, hd_rank = self._hd_ranks(start, queries)
-            ld_order, ld_rank = _ranks(points, queries)
+            ld_order, ld_rank = _order_and_rank(points, queries)
 
-            shared += torch.bincount(torch.maximum(hd_rank, ld_rank).flatten(), minlength=n)
+            pairs_by_worst_rank += torch.bincount(
+                torch.maximum(hd_rank, ld_rank).flatten(), minlength=n
+            )
             for k in trust_ks:
-                # Neighbours in one space only, weighted by how far off they are in the other
                 near_hd = (hd_rank >= 1) & (hd_rank <= k)
                 near_ld = (ld_rank >= 1) & (ld_rank <= k)
-                intrusion[k] += int((hd_rank - k).clamp(min=0)[near_ld].sum())
-                extrusion[k] += int((ld_rank - k).clamp(min=0)[near_hd].sum())
+                intrusion_penalty[k] += int((hd_rank - k).clamp(min=0)[near_ld].sum())
+                extrusion_penalty[k] += int((ld_rank - k).clamp(min=0)[near_hd].sum())
             if labels is not None:
                 own = labels[queries][:, None]
-                gain += (labels[ld_order[:, 1:]] == own).sum(dim=0)
-                gain -= (labels[hd_order[:, 1:]] == own).sum(dim=0)
+                class_gain_by_rank += (labels[ld_order[:, 1:]] == own).sum(dim=0)
+                class_gain_by_rank -= (labels[hd_order[:, 1:]] == own).sum(dim=0)
 
-        # Rank 0 holds only self, so the neighbourhood of size k covers ranks 1..k
         k = np.arange(1, n - 1)
-        q_nx = shared[1:].cumsum(0).numpy()[: n - 2] / (k * m)
+        shared_neighbors = pairs_by_worst_rank[1:].cumsum(0).numpy()[: n - 2]
+        q_nx = shared_neighbors / (k * m)
         r_nx = ((n - 1) * q_nx - k) / (n - 1 - k)
 
-        scores = {"auc_rnx": _log_auc(r_nx)}
+        scores = {"auc_rnx": _log_weighted_auc(r_nx)}
         if PRESERVATION_K <= len(q_nx):
             scores[f"qnx{PRESERVATION_K}"] = float(q_nx[PRESERVATION_K - 1])
         for t in trust_ks:
             scale = 2.0 / (m * t * (2 * n - 3 * t - 1))
-            scores[f"trust{t}"] = 1.0 - scale * intrusion[t]
-            scores[f"cont{t}"] = 1.0 - scale * extrusion[t]
+            scores[f"trust{t}"] = 1.0 - scale * intrusion_penalty[t]
+            scores[f"cont{t}"] = 1.0 - scale * extrusion_penalty[t]
 
         g_nn = None
         if labels is not None:
-            g_nn = gain.cumsum(0).numpy()[: n - 2] / (k * m)
-            scores["auc_gnn"] = _log_auc(g_nn)
+            g_nn = class_gain_by_rank.cumsum(0).numpy()[: n - 2] / (k * m)
+            scores["auc_gnn"] = _log_weighted_auc(g_nn)
         return scores, r_nx, g_nn

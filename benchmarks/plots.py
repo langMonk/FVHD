@@ -1,5 +1,3 @@
-"""Static plots of embeddings and quality curves. Values are in the JSON and Markdown output."""
-
 from pathlib import Path
 
 import matplotlib
@@ -14,8 +12,16 @@ from numpy.typing import NDArray
 from .metrics import Evaluation
 
 SURFACE, INK, MUTED, BACKDROP = "#fcfcfb", "#0b0b0b", "#52514e", "#d9d8d4"
-# Fixed order, checked for colour-vision deficiency on neighbouring lines
-SERIES = ("#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948")
+SERIES_COLORS = (
+    "#2a78d6",
+    "#eb6834",
+    "#1baf7a",
+    "#eda100",
+    "#e87ba4",
+    "#008300",
+    "#6250d6",
+    "#e34948",
+)
 BLUES = LinearSegmentedColormap.from_list("blues", ["#cde2fb", "#6da7ec", "#256abf", "#0d366b"])
 MAX_PANELS = 12
 
@@ -49,12 +55,6 @@ def _grid(count: int, size: float, columns: int = 4):
 
 
 def embedding(path: Path, title: str, points: NDArray, labels: NDArray | None) -> None:
-    """
-    Scatter plot with one panel per class, highlighted over all points in grey.
-
-    One colour per class cannot be told apart for ten or more classes, and separate
-    panels also show whether a class is fragmented. Only the largest classes are drawn.
-    """
     if labels is None:
         classes, caption = [None], title
     else:
@@ -70,7 +70,9 @@ def embedding(path: Path, title: str, points: NDArray, labels: NDArray | None) -
         if label is not None:
             axis.scatter(*points[:, :2].T, s=size, c=BACKDROP, linewidths=0, rasterized=True)
             axis.set_title(f"class {label}")
-        axis.scatter(*points[chosen, :2].T, s=size, c=SERIES[0], linewidths=0, rasterized=True)
+        axis.scatter(
+            *points[chosen, :2].T, s=size, c=SERIES_COLORS[0], linewidths=0, rasterized=True
+        )
         axis.set(xticks=[], yticks=[], aspect="equal")
         axis.spines[:].set_visible(False)
     figure.suptitle(caption, fontsize=11)
@@ -79,7 +81,6 @@ def embedding(path: Path, title: str, points: NDArray, labels: NDArray | None) -
 
 
 def shepard(path: Path, dataset: str, evaluations: dict[str, Evaluation]) -> None:
-    """Shepard diagrams: density of original vs embedded distance for random pairs."""
     figure, axes = _grid(len(evaluations), 3.2)
     for axis, (method, evaluation) in zip(axes, evaluations.items(), strict=False):
         high, low = evaluation.shepard
@@ -92,9 +93,8 @@ def shepard(path: Path, dataset: str, evaluations: dict[str, Evaluation]) -> Non
 
 
 def curves(path: Path, dataset: str, evaluations: dict[str, Evaluation]) -> None:
-    """R_NX(k) and, for labelled data, G_NN(k) over all neighbourhood sizes."""
-    if len(evaluations) > len(SERIES):
-        print(f"curves: drawing the first {len(SERIES)} of {len(evaluations)} methods")
+    if len(evaluations) > len(SERIES_COLORS):
+        print(f"curves: drawing the first {len(SERIES_COLORS)} of {len(evaluations)} methods")
     panels = [("r_nx", "R_NX(k): neighbourhood agreement above chance")]
     if all(evaluation.g_nn is not None for evaluation in evaluations.values()):
         panels.append(("g_nn", "G_NN(k): class purity gained over the original space"))
@@ -103,11 +103,12 @@ def curves(path: Path, dataset: str, evaluations: dict[str, Evaluation]) -> None
         1, len(panels), figsize=(5.5 * len(panels), 4.4), squeeze=False, layout="constrained"
     )
     for axis, (attribute, title) in zip(axes.flat, panels, strict=True):
-        for color, (method, evaluation) in zip(SERIES, evaluations.items(), strict=False):
+        for color, (method, evaluation) in zip(SERIES_COLORS, evaluations.items(), strict=False):
             values = getattr(evaluation, attribute)
-            # Log-spaced sample: a line through every k would be drawn N times
-            k = np.unique(np.geomspace(1, len(values), 300).astype(int))
-            axis.plot(k, values[k - 1], color=color, linewidth=2, label=method)
+            log_spaced_k = np.unique(np.geomspace(1, len(values), 300).astype(int))
+            axis.plot(
+                log_spaced_k, values[log_spaced_k - 1], color=color, linewidth=2, label=method
+            )
         axis.set_xscale("log")
         axis.set_title(title)
         axis.set_xlabel("neighbourhood size k")
