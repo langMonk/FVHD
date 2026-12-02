@@ -1,0 +1,158 @@
+import argparse
+import json
+import platform
+import re
+import subprocess
+import sys
+from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
+from typing import Any
+
+import torch
+
+from . import datasets, methods, report
+from .metrics import Evaluation, Evaluator
+
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_DATASETS = ["mnist", "emnist", "grid", "torus"]
+DEFAULT_METHODS = [
+    "fvhd:mutual_neighbors_epochs=None",
+    "fvhd:mutual_neighbors_epochs=100",
+    "fvhd",
+    "pca",
+]
+BASELINE_PACKAGES = ("umap-learn", "openTSNE", "pacmap", "trimap")
+
+
+def _installed(package: str) -> str | None:
+    try:
+        return version(package)
+    except PackageNotFoundError:
+        return None
+
+
+def _git(*arguments: str) -> str:
+    result = subprocess.run(["git", *arguments], cwd=ROOT, capture_output=True, text=True)
+    return result.stdout.strip()
+
+
+def _package_has_local_changes() -> bool:
+    return bool(_git("status", "--porcelain", "--", "fvhd", "knn"))
+
+
+def _metadata() -> dict[str, Any]:
+    return {
+        "fvhd": version("fvhd"),
+        "commit": _git("rev-parse", "HEAD"),
+        "dirty": _package_has_local_changes(),
+        "python": platform.python_version(),
+        "torch": torch.__version__,
+        "platform": f"{platform.system()} {platform.machine()}",
+        "baselines": {package: _installed(package) for package in BASELINE_PACKAGES},
+    }
+
+
+def _auto_device() -> str:
+    if torch.cuda.is_available():
+        return "cuda"
+    return "mps" if torch.backends.mps.is_available() else "cpu"
+
+
+def _plot(out: Path, data: datasets.Dataset, first: dict[str, tuple[Evaluation, Any]]) -> None:
+    from . import plots
+
+    evaluations = {label: evaluation for label, (evaluation, _) in first.items()}
+    out.mkdir(parents=True, exist_ok=True)
+    for label, (_, embedding) in first.items():
+        name = re.sub(r"[^\w.=-]+", "_", f"{data.name}_{label}")
+        plots.embedding(out / f"{name}.png", f"{data.name}, {label}", embedding, data.labels)
+    plots.shepard(out / f"{data.name}_shepard.png", data.name, evaluations)
+    plots.curves(out / f"{data.name}_curves.png", data.name, evaluations)
+
+
+def run(args: argparse.Namespace) -> int:
+    device = _auto_device() if args.device == "auto" else args.device
+    chosen = [methods.parse(spec) for spec in args.methods]
+    settings = {
+        "device": device,
+        "seeds": args.seeds,
+        "max_samples": args.max_samples,
+        "pca": args.pca,
+        "anchors": args.anchors,
+    }
+    result: dict[str, Any] = {"meta": _metadata(), "settings": settings, "runs": []}
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    failures = 0
+
+    for name in args.datasets:
+        data = datasets.load(name, args.data_root, args.max_samples, args.pca, args.download)
+        evaluator = Evaluator(data.X, data.labels, anchors=args.anchors)
+        first: dict[str, tuple[Evaluation, Any]] = {}
+        for method in chosen:
+            for seed in range(args.seeds):
+                entry: dict[str, Any] = {
+                    "dataset": data.name,
+                    "n": data.X.shape[0],
+                    "dims": data.X.shape[1],
+                    "method": method.label,
+                    "seed": seed,
+                }
+                try:
+                    outcome = methods.run(method, data.X, seed, device)
+                    evaluation = evaluator(outcome.embedding)
+                except Exception as error:
+                    failures += 1
+                    entry |= {"error": f"{type(error).__name__}: {error}", "scores": {}}
+                    summary = entry["error"]
+                else:
+                    entry |= {
+                        "graph_s": None if outcome.graph_s is None else round(outcome.graph_s, 3),
+                        "embed_s": round(outcome.embed_s, 3),
+                        "scores": {key: round(v, 5) for key, v in evaluation.scores.items()},
+                    }
+                    first.setdefault(method.label, (evaluation, outcome.embedding))
+                    summary = f"{outcome.embed_s:.1f}s AUC R_NX={evaluation.scores['auc_rnx']:.3f}"
+                print(f"{data.name} {method.label} seed={seed}: {summary}", flush=True)
+                result["runs"].append(entry)
+                args.out.write_text(json.dumps(result, indent=1) + "\n")
+        if args.plots and first:
+            _plot(args.plots, data, first)
+
+    table = report.markdown([args.out])
+    args.out.with_suffix(".md").write_text(table)
+    print(f"\n{table}\nWritten to {args.out} and {args.out.with_suffix('.md')}")
+    return 1 if failures else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python -m benchmarks",
+        description="Measure embedding quality and speed. See benchmarks/README.md.",
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    runner = commands.add_parser("run", help="embed, score and write a result file")
+    runner.add_argument("--datasets", nargs="+", default=DEFAULT_DATASETS)
+    runner.add_argument("--methods", nargs="+", default=DEFAULT_METHODS, metavar="NAME[:K=V,...]")
+    runner.add_argument("--seeds", type=int, default=5)
+    runner.add_argument("--device", default="auto", help="auto, cpu, cuda or mps (default: auto)")
+    runner.add_argument("--max-samples", type=int, default=60_000)
+    runner.add_argument("--pca", type=int, default=50, help="0 disables PCA (default: 50)")
+    runner.add_argument("--anchors", type=int, default=1000, help="query points for rank metrics")
+    runner.add_argument("--data-root", type=Path, default=ROOT)
+    runner.add_argument("--download", action="store_true", help="fetch missing image datasets")
+    runner.add_argument("--plots", type=Path, help="folder for PNG plots of the first seed")
+    runner.add_argument("--out", type=Path, default=Path("benchmark-results/latest.json"))
+
+    reporter = commands.add_parser("report", help="print tables for one or more result files")
+    reporter.add_argument("files", nargs="+", type=Path)
+
+    args = parser.parse_args(argv)
+    if args.command == "report":
+        print(report.markdown(args.files))
+        return 0
+    return run(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

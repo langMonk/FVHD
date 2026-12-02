@@ -89,6 +89,10 @@ embeddings = fvhd.fit_transform(X)
 - `autoadapt`: Enable automatic learning rate adaptation
 - `velocity_limit`: Enable velocity limiting for stability
 
+## Benchmarks
+
+Quality and speed benchmarks, with committed baseline results, are described in [benchmarks/README.md](benchmarks/README.md).
+
 ## Citation
 
 If you use this software in your research, please cite:

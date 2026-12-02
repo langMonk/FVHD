@@ -1,0 +1,139 @@
+import ast
+import hashlib
+import importlib
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+import numpy as np
+import torch
+from numpy.typing import NDArray
+from sklearn.neighbors import NearestNeighbors
+
+from fvhd import FVHD
+
+TRIMAP_EXTRA_NEIGHBORS = 50
+
+
+@dataclass
+class Method:
+    name: str
+    options: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def label(self) -> str:
+        if not self.options:
+            return self.name
+        return f"{self.name}:" + ",".join(f"{k}={v}" for k, v in self.options.items())
+
+
+@dataclass
+class Run:
+    embedding: NDArray
+    embed_s: float
+    graph_s: float | None
+
+
+def parse(spec: str) -> Method:
+    name, _, text = spec.partition(":")
+    if name not in RUNNERS:
+        raise ValueError(f"Unknown method {name!r}. Known: {', '.join(RUNNERS)}")
+    options: dict[str, Any] = {}
+    for item in filter(None, text.split(",")):
+        key, separator, value = item.partition("=")
+        if not separator:
+            raise ValueError(f"Expected key=value, got {item!r} in {spec!r}")
+        try:
+            options[key.strip()] = ast.literal_eval(value.strip())
+        except (ValueError, SyntaxError):
+            options[key.strip()] = value.strip()
+    return Method(name, options)
+
+
+def _content_hash(X: NDArray) -> bytes:
+    return hashlib.blake2b(np.ascontiguousarray(X)).digest()
+
+
+class FVHDRunner:
+    def __init__(self) -> None:
+        self._graphs: dict[Any, tuple[NDArray, NDArray, float]] = {}
+
+    def __call__(self, X: NDArray, options: dict[str, Any], seed: int, device: str) -> Run:
+        arguments: dict[str, Any] = {"device": device, "verbose": False, **options}
+        model = FVHD(**arguments)
+
+        key = (_content_hash(X), model.nn, model.metric)
+        if key not in self._graphs:
+            start = time.perf_counter()
+            nn_idx, _, mutual_idx, _ = model._compute_graphs(X)
+            self._graphs[key] = (nn_idx, mutual_idx, time.perf_counter() - start)
+        nn_idx, mutual_idx, graph_s = self._graphs[key]
+
+        torch.manual_seed(seed)
+        start = time.perf_counter()
+        embedding = model.fit_transform(X, nn_idx=nn_idx, mutual_idx=mutual_idx)
+        return Run(embedding, time.perf_counter() - start, graph_s)
+
+
+def _import(module: str, group: str) -> Any:
+    try:
+        return importlib.import_module(module)
+    except ImportError as error:
+        raise ImportError(f"{module} is not installed. Run: uv sync --group {group}") from error
+
+
+def _cpu_baseline(
+    module: str, build: Callable[[Any, dict[str, Any], int], Any]
+) -> Callable[..., Run]:
+    def run(X: NDArray, options: dict[str, Any], seed: int, device: str) -> Run:
+        np.random.seed(seed)
+        model = build(_import(module, "benchmark"), options, seed)
+        start = time.perf_counter()
+        fit = model.fit if module == "openTSNE" else model.fit_transform
+        embedding = np.asarray(fit(X))
+        return Run(embedding, time.perf_counter() - start, None)
+
+    return run
+
+
+def _trimap_on_exact_graph(X: NDArray, options: dict[str, Any], seed: int, device: str) -> Run:
+    package = _import("trimap", "benchmark-trimap")
+    np.random.seed(seed)
+    model = package.TRIMAP(verbose=False, **options)
+
+    start = time.perf_counter()
+    k = min(model.n_inliers + TRIMAP_EXTRA_NEIGHBORS, len(X) - 1)
+    search = NearestNeighbors(n_neighbors=k, n_jobs=-1).fit(X)
+    distances, neighbors = search.kneighbors(X)
+    model.knn_tuple = (neighbors.astype(np.int32), distances.astype(np.float32))
+    graph_s = time.perf_counter() - start
+
+    start = time.perf_counter()
+    embedding = model.fit_transform(X)
+    return Run(np.asarray(embedding), time.perf_counter() - start, graph_s)
+
+
+def _pca(X: NDArray, options: dict[str, Any], seed: int, device: str) -> Run:
+    from sklearn.decomposition import PCA
+
+    start = time.perf_counter()
+    arguments: dict[str, Any] = {"n_components": 2, "random_state": seed, **options}
+    embedding = PCA(**arguments).fit_transform(X)
+    return Run(embedding, time.perf_counter() - start, None)
+
+
+RUNNERS: dict[str, Callable[..., Run]] = {
+    "fvhd": FVHDRunner(),
+    "pca": _pca,
+    "umap": _cpu_baseline("umap", lambda m, o, seed: m.UMAP(**o)),
+    "opentsne": _cpu_baseline(
+        "openTSNE", lambda m, o, seed: m.TSNE(random_state=seed, n_jobs=-1, **o)
+    ),
+    "pacmap": _cpu_baseline("pacmap", lambda m, o, seed: m.PaCMAP(random_state=seed, **o)),
+    "trimap": _trimap_on_exact_graph,
+}
+
+
+def run(method: Method, X: NDArray, seed: int, device: str) -> Run:
+    return RUNNERS[method.name](X, method.options, seed, device)
