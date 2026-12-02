@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -124,7 +125,7 @@ class NeighborGenerator:
             valid_distances = self.distances[valid_idx_rows, valid_idx_cols]
 
             dt = np.dtype([("idx", "<i8"), ("dist", "<f4")])
-            combined = np.empty(len(valid_indexes), dtype=dt)
+            combined: Any = np.empty(len(valid_indexes), dtype=dt)
             combined["idx"] = valid_indexes
             combined["dist"] = valid_distances.astype(np.float32)
 
