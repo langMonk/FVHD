@@ -61,6 +61,8 @@ embeddings = fvhd.fit_transform(X, graph=graph_knn)
 
 Neighbour graphs never include the point itself. If you pass your own `nn_idx` or `graph`, self entries are removed, and every point needs at least `nn` other neighbours.
 
+The mutual graph has the same shape as the neighbour graph. Where a neighbour is not mutual, the entry is the point's own index, which exerts no force.
+
 ## Example with MNIST
 
 ```python

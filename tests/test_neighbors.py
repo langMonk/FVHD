@@ -1,10 +1,11 @@
 import numpy as np
 import pandas as pd
 import pytest
+import torch
 from sklearn.neighbors import NearestNeighbors
 
 from fvhd import FVHD
-from knn import NeighborConfig, NeighborGenerator, drop_self
+from knn import NeighborConfig, NeighborGenerator, drop_self, keep_mutual, mutual_mask
 
 N = 60
 
@@ -91,11 +92,60 @@ def test_drop_self_wherever_it_appears():
     np.testing.assert_array_equal(drop_self(indexes, 2), [[1, 2], [0, 2], [0, 1]])
 
 
-def test_mutual_neighbors_are_real_and_complete(X):
-    nn_idx, _, mutual_idx, _ = FVHD(nn=5, verbose=False)._compute_graphs(X)
-    neighbor_sets = [set(row) for row in nn_idx]
+def random_graph(n, k, seed=0):
+    rng = np.random.default_rng(seed)
+    others = [rng.permutation(np.delete(np.arange(n), point))[:k] for point in range(n)]
+    return np.array(others)
 
-    for point, row in enumerate(mutual_idx):
-        mutual = {j for j in neighbor_sets[point] if point in neighbor_sets[j]}
-        assert set(row) == (mutual or {point})
-        assert point not in neighbor_sets[point]
+
+@pytest.mark.parametrize(("n", "k"), [(8, 3), (30, 5), (60, 1), (60, 20)])
+def test_mutual_mask_matches_brute_force(n, k):
+    indexes = random_graph(n, k)
+    neighbor_sets = [set(row) for row in indexes.tolist()]
+    expected = [[point in neighbor_sets[j] for j in row] for point, row in enumerate(indexes)]
+
+    np.testing.assert_array_equal(mutual_mask(indexes), expected)
+
+
+def test_keep_mutual_replaces_one_sided_neighbors_with_self():
+    indexes = np.array([[1, 2], [0, 2], [3, 0], [0, 1]])
+
+    np.testing.assert_array_equal(keep_mutual(indexes), [[1, 2], [0, 1], [2, 0], [3, 3]])
+
+
+def test_mutual_mask_handles_graphs_too_large_for_a_dense_matrix():
+    n = 200_000
+    ring = (np.arange(n)[:, None] + [1, -1, 2]) % n
+
+    np.testing.assert_array_equal(mutual_mask(ring), np.tile([True, True, False], (n, 1)))
+
+
+def test_generated_mutual_graph_has_matching_distances(X):
+    _, mutual = NeighborGenerator(pd.DataFrame(X), NeighborConfig()).run(nn=5)
+    assert mutual.indexes is not None and mutual.distances is not None
+    actual = np.linalg.norm(X[:, None] - X[mutual.indexes], axis=2)
+
+    np.testing.assert_allclose(mutual.distances, actual, atol=1e-5)
+
+
+def test_fit_and_generator_build_the_same_mutual_graph(X):
+    _, mutual = NeighborGenerator(pd.DataFrame(X), NeighborConfig()).run(nn=5)
+    _, mutual_idx = FVHD(nn=5, verbose=False)._compute_graphs(X)
+
+    np.testing.assert_array_equal(mutual_idx, mutual.indexes)
+
+
+@pytest.mark.parametrize(
+    "options", [{"mutual_neighbors_epochs": None}, {"optimizer": torch.optim.Adam}]
+)
+def test_mutual_graph_is_not_built_without_a_late_phase(X, options):
+    _, mutual_idx = FVHD(nn=5, verbose=False, **options)._compute_graphs(X)
+
+    assert mutual_idx is None
+
+
+def test_precomputed_mutual_neighbors_are_used(X):
+    precomputed = np.zeros((N, 5), dtype=np.int64)
+    _, mutual_idx = FVHD(nn=5, verbose=False)._compute_graphs(X, mutual_idx=precomputed)
+
+    assert mutual_idx is precomputed
