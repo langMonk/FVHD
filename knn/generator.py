@@ -9,6 +9,7 @@ from sklearn.neighbors import NearestNeighbors
 
 from .base import GraphData
 from .graph import Graph
+from .neighbors import keep_mutual
 
 
 @dataclass
@@ -58,44 +59,8 @@ class NeighborGenerator:
         ).fit(self.X)
         self.distances, self.indexes = nbrs.kneighbors()
 
-        adj_matrix = np.zeros((self.N, self.N), dtype=bool)
-        np.put_along_axis(adj_matrix, self.indexes, True, axis=1)
-
-        mutual_mask = adj_matrix & adj_matrix.T
-
-        mutual_indexes = np.zeros((self.N, nn), dtype=np.int64)
-        mutual_distances = np.zeros((self.N, nn), dtype=np.float32)
-
-        target_count = nn
-
-        for i in range(self.N):
-            row_mutual_indices = np.where(mutual_mask[i])[0]
-
-            curr_len = len(row_mutual_indices)
-            if curr_len < target_count:
-                if curr_len == 0:
-                    padded_indices = np.array([i] * target_count, dtype=np.int64)
-                else:
-                    padded_indices = np.pad(
-                        row_mutual_indices, (0, target_count - curr_len), mode="edge"
-                    )
-                mutual_indexes[i] = padded_indices
-            else:
-                mutual_indexes[i] = row_mutual_indices[:target_count]
-
-            neighbor_is_mutual = mutual_mask[i, self.indexes[i]]
-            dists = self.distances[i][neighbor_is_mutual]
-
-            d_len = len(dists)
-            if d_len < target_count:
-                if d_len == 0:
-                    padded_dists = np.zeros(target_count, dtype=np.float32)
-                else:
-                    padded_dists = np.pad(dists, (0, target_count - d_len), mode="edge")
-                mutual_distances[i] = padded_dists
-            else:
-                mutual_distances[i] = dists[:target_count]
-
+        mutual_indexes = keep_mutual(self.indexes)
+        mutual_distances = np.where(mutual_indexes == self.indexes, self.distances, 0)
         return Graph(GraphData(indexes=self.indexes, distances=self.distances)), Graph(
             GraphData(indexes=mutual_indexes, distances=mutual_distances)
         )

@@ -7,7 +7,7 @@ from sklearn.neighbors import NearestNeighbors
 from torch import Tensor
 from torch.optim import Optimizer
 
-from knn import drop_self
+from knn import drop_self, keep_mutual
 
 from .config import FVHDConfig
 
@@ -152,12 +152,7 @@ class FVHD(BaseEstimator, TransformerMixin):
             if hasattr(graph, "indexes") and graph.indexes is not None:
                 nn_idx = graph.indexes
 
-        if nn_idx is not None:
-            nn_idx = drop_self(nn_idx, self.nn)
-            if mutual_idx is None and self.mutual_neighbors_epochs:
-                _, _, mutual_idx, _ = self._compute_graphs(X_np, precomputed_nn=nn_idx)
-        else:
-            nn_idx, _, mutual_idx, _ = self._compute_graphs(X_np)
+        nn_idx, mutual_idx = self._compute_graphs(X_np, nn_idx, mutual_idx)
 
         x_data = torch.tensor(X_np, dtype=torch.float32).to(self.device)
         self._n_samples = x_data.shape[0]
@@ -188,58 +183,24 @@ class FVHD(BaseEstimator, TransformerMixin):
         return self.embedding_
 
     def _compute_graphs(
-        self, X: np.ndarray, precomputed_nn: np.ndarray | None = None
-    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """Computes NN and Mutual NN graphs."""
-        n_samples = X.shape[0]
-
-        if precomputed_nn is None:
-            nbrs = NearestNeighbors(
-                n_neighbors=self.nn, metric=self.metric, n_jobs=self.n_jobs
-            ).fit(X)
-            distances, indexes = nbrs.kneighbors()
+        self,
+        X: np.ndarray,
+        nn_idx: np.ndarray | None = None,
+        mutual_idx: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, np.ndarray | None]:
+        if nn_idx is None:
+            nn_idx = self._nearest_neighbors(X)
         else:
-            indexes = precomputed_nn
-            distances = np.zeros_like(indexes, dtype=np.float32)
+            nn_idx = drop_self(nn_idx, self.nn)
 
-        adj_matrix = np.zeros((n_samples, n_samples), dtype=bool)
-        np.put_along_axis(adj_matrix, indexes, True, axis=1)
+        has_late_phase = self.optimizer is None and self.mutual_neighbors_epochs
+        if mutual_idx is None and has_late_phase:
+            mutual_idx = keep_mutual(nn_idx)
+        return nn_idx, mutual_idx
 
-        mutual_mask = adj_matrix & adj_matrix.T
-
-        mutual_indexes = np.zeros((n_samples, self.nn), dtype=np.int64)
-        mutual_distances = np.zeros((n_samples, self.nn), dtype=np.float32)
-
-        target_count = self.nn
-
-        for i in range(n_samples):
-            mutual_idx = np.where(mutual_mask[i])[0]
-            curr_len = len(mutual_idx)
-
-            if curr_len < target_count:
-                if curr_len == 0:
-                    padded_idx = np.array([i] * target_count, dtype=np.int64)
-                else:
-                    padded_idx = np.pad(mutual_idx, (0, target_count - curr_len), mode="edge")
-                mutual_indexes[i] = padded_idx
-            else:
-                mutual_indexes[i] = mutual_idx[:target_count]
-
-            if precomputed_nn is None:
-                neighbor_is_mutual = mutual_mask[i, indexes[i]]
-                dists = distances[i][neighbor_is_mutual]
-
-                d_len = len(dists)
-                if d_len < target_count:
-                    if d_len == 0:
-                        padded_dists = np.zeros(target_count, dtype=np.float32)
-                    else:
-                        padded_dists = np.pad(dists, (0, target_count - d_len), mode="edge")
-                    mutual_distances[i] = padded_dists
-                else:
-                    mutual_distances[i] = dists[:target_count]
-
-        return indexes, distances, mutual_indexes, mutual_distances
+    def _nearest_neighbors(self, X: np.ndarray) -> np.ndarray:
+        search = NearestNeighbors(n_neighbors=self.nn, metric=self.metric, n_jobs=self.n_jobs)
+        return search.fit(X).kneighbors(return_distance=False)
 
     def _optimizer_method(self, N, NN, RN):
         """Optimization using PyTorch optimizers."""

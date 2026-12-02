@@ -57,16 +57,16 @@ def _content_hash(X: NDArray) -> bytes:
 
 class FVHDRunner:
     def __init__(self) -> None:
-        self._graphs: dict[Any, tuple[NDArray, NDArray, float]] = {}
+        self._graphs: dict[Any, tuple[NDArray, NDArray | None, float]] = {}
 
     def __call__(self, X: NDArray, options: dict[str, Any], seed: int, device: str) -> Run:
         arguments: dict[str, Any] = {"device": device, "verbose": False, **options}
         model = FVHD(**arguments)
 
-        key = (_content_hash(X), model.nn, model.metric)
+        key = (_content_hash(X), model.nn, model.metric, model.mutual_neighbors_epochs)
         if key not in self._graphs:
             start = time.perf_counter()
-            nn_idx, _, mutual_idx, _ = model._compute_graphs(X)
+            nn_idx, mutual_idx = model._compute_graphs(X)
             self._graphs[key] = (nn_idx, mutual_idx, time.perf_counter() - start)
         nn_idx, mutual_idx, graph_s = self._graphs[key]
 
