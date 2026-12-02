@@ -54,19 +54,19 @@ class NeighborGenerator:
         """
         self.nn = nn
         nbrs = NearestNeighbors(
-            n_neighbors=nn + 1, metric=self.config.metric, n_jobs=self.config.n_jobs
+            n_neighbors=nn, metric=self.config.metric, n_jobs=self.config.n_jobs
         ).fit(self.X)
-        self.distances, self.indexes = nbrs.kneighbors(self.X)
+        self.distances, self.indexes = nbrs.kneighbors()
 
         adj_matrix = np.zeros((self.N, self.N), dtype=bool)
         np.put_along_axis(adj_matrix, self.indexes, True, axis=1)
 
         mutual_mask = adj_matrix & adj_matrix.T
 
-        mutual_indexes = np.zeros((self.N, nn + 1), dtype=np.int64)
-        mutual_distances = np.zeros((self.N, nn + 1), dtype=np.float32)
+        mutual_indexes = np.zeros((self.N, nn), dtype=np.int64)
+        mutual_distances = np.zeros((self.N, nn), dtype=np.float32)
 
-        target_count = nn + 1
+        target_count = nn
 
         for i in range(self.N):
             row_mutual_indices = np.where(mutual_mask[i])[0]

@@ -59,6 +59,8 @@ fvhd = FVHD(
 embeddings = fvhd.fit_transform(X, graph=graph_knn)
 ```
 
+Neighbour graphs never include the point itself. If you pass your own `nn_idx` or `graph`, self entries are removed, and every point needs at least `nn` other neighbours.
+
 ## Example with MNIST
 
 ```python
