@@ -50,7 +50,7 @@ fvhd = FVHD(
     rn=2,
     epochs=2000,
     device="cuda" if torch.cuda.is_available() else "cpu",
-    velocity_limit=True
+    velocity_limit=True,
 )
 
 embeddings = fvhd.fit_transform(X, graph=graph_knn)
@@ -67,13 +67,7 @@ In the late phase, kept neighbours attract with a force of constant size, whatev
 ```python
 from fvhd import FVHD
 
-fvhd = FVHD(
-    n_components=2,
-    nn=8,
-    rn=2,
-    epochs=2000,
-    device="cuda"
-)
+fvhd = FVHD(n_components=2, nn=8, rn=2, epochs=2000, device="cuda")
 
 embeddings = fvhd.fit_transform(X)
 ```
