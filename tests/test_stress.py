@@ -55,6 +55,21 @@ def test_force_is_half_the_stress_gradient(epoch, weighted, kernel, graded):
     torch.testing.assert_close(f_nn + model._c * f_rn, model._x.grad / 2, atol=1e-6, rtol=1e-6)
 
 
+@pytest.mark.parametrize("device", ["cpu", "mps"])
+def test_net_force_adds_each_pair_force_and_its_reaction(device):
+    if device == "mps" and not torch.backends.mps.is_available():
+        pytest.skip("MPS is not available")
+    model = model_at_epoch(0)
+    pair_forces = torch.randn((N, NN, 2), generator=torch.Generator().manual_seed(4))
+    partners = random_pairs(NN, 5)
+    expected = pair_forces.sum(dim=1).numpy()
+    np.subtract.at(expected, partners.numpy(), pair_forces.reshape(-1, 2).numpy())
+
+    net = model._net_force(pair_forces.to(device), partners.to(device))
+
+    np.testing.assert_allclose(net.squeeze(1).cpu().numpy(), expected, atol=1e-5)
+
+
 def test_reported_stress_sums_over_edges():
     nn_dist = torch.full((N, NN, 1), 2.0)
     rn_dist = torch.full((N, RN, 1), 3.0)

@@ -522,6 +522,12 @@ class FVHD(BaseEstimator):
         return self._net_force(f_nn, NN), self._net_force(f_rn, RN)
 
     def _net_force(self, pair_forces: Tensor, partners: Tensor) -> Tensor:
+        return pair_forces.sum(dim=1, keepdim=True) - self._reactions(pair_forces, partners)
+
+    def _reactions(self, pair_forces: Tensor, partners: Tensor) -> Tensor:
+        if pair_forces.device.type == "cpu":
+            rows = partners.view(self._n_samples, -1, 1).expand_as(pair_forces)
+            per_column = torch.zeros_like(pair_forces).scatter_add_(0, rows, pair_forces)
+            return per_column.sum(dim=1, keepdim=True)
         flat = pair_forces.reshape(-1, self.n_components)
-        reaction = torch.zeros_like(pair_forces[:, 0]).index_add_(0, partners, flat)
-        return pair_forces.sum(dim=1, keepdim=True) - reaction[:, None]
+        return torch.zeros_like(pair_forces[:, 0]).index_add_(0, partners, flat)[:, None]
