@@ -88,11 +88,18 @@ embeddings = fvhd.fit_transform(X)
 - `schedule`: How the learning rate changes: `"linear"` decay to zero (default), `"cosine"`, `"constant"` or `"autoadapt"`
 - `epochs`: Number of optimization epochs (default: 2000)
 - `init`: Initial embedding: `"pca"` (default), `"random"` or an array of shape `(N, n_components)`
+- `random_state`: Seed for the start and the random neighbours (default: `None`, which follows `torch.manual_seed`)
 - `device`: Computation device ("cpu", "cuda", "mps")
 - `autoadapt`: Deprecated; `True` selects `schedule="autoadapt"` and `False` selects `schedule="constant"`
 - `velocity_limit`: Enable velocity limiting for stability
 - `mutual_neighbors_epochs`: Length of the late phase, in epochs (default: 300; `None` turns it off)
 - `mutual_helper_factor`: Size of the late-phase helper graph, in multiples of `nn` (default: 4)
+
+`FVHD` follows scikit-learn's estimator conventions: the constructor only stores parameters, and `fit` checks them. It has no `transform`, like scikit-learn's `MDS`, so it can only be the last step of a pipeline.
+
+To keep the settings in one object, pass `FVHD(config=FVHDConfig(...))`. Keyword arguments cannot be combined with `config`.
+
+The same `random_state` gives the same embedding on the CPU. On a GPU the starting point is the same too, but the result can differ slightly between runs.
 
 ### Initialisation
 

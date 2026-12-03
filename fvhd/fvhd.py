@@ -3,8 +3,10 @@ from typing import Any
 
 import numpy as np
 import torch
-from sklearn.base import BaseEstimator, TransformerMixin
+from sklearn.base import BaseEstimator
 from sklearn.neighbors import NearestNeighbors
+from sklearn.utils import check_random_state
+from sklearn.utils.validation import validate_data
 from torch import Tensor
 from torch.optim import Optimizer
 
@@ -23,12 +25,41 @@ from .schedules import STEP_FACTORS
 MIN_COMPONENT_SHARE = 0.9
 
 
-class FVHD(BaseEstimator, TransformerMixin):
+def _is_changed(value: Any, default: Any) -> bool:
+    return isinstance(value, np.ndarray) or value != default
+
+
+def _torch_generator(random_state: int | np.random.RandomState | None) -> torch.Generator | None:
+    if random_state is None:
+        return None
+    seed = check_random_state(random_state).randint(np.iinfo(np.int32).max)
+    return torch.Generator().manual_seed(int(seed))
+
+
+class FVHD(BaseEstimator):
     """
     Fast Visualization of High-Dimensional Data (FVHD).
 
     Implements a force-directed graph layout algorithm for dimensionality reduction.
     """
+
+    embedding_: np.ndarray
+
+    _buffer_len = 10
+    _max_velocity = 1.0
+    _vel_dump = 0.95
+    _min_eta = 0.01
+    _max_eta = 0.5
+    _a = 0.9
+    _b = 0.3
+
+    _x: Tensor | None = None
+    _delta_x: Tensor | None = None
+    _curr_max_velo: Tensor | None = None
+    _curr_max_velo_idx = 0
+    _current_epoch = 0
+    _step_size: float
+    _schedule: Schedule
 
     def __init__(
         self,
@@ -51,6 +82,7 @@ class FVHD(BaseEstimator, TransformerMixin):
         config: FVHDConfig | None = None,
         schedule: Schedule = "linear",
         init: Init | np.ndarray = "pca",
+        random_state: int | np.random.RandomState | None = None,
     ) -> None:
         """
         Initialize FVHD.
@@ -75,64 +107,48 @@ class FVHD(BaseEstimator, TransformerMixin):
             config (Optional[FVHDConfig]): Configuration object.
             schedule (str): Step size over time: 'linear', 'cosine', 'constant' or 'autoadapt'.
             init (str | np.ndarray): 'pca', 'random' or an array of shape (N, n_components).
+            random_state (int | RandomState | None): Seed; None follows the global torch seed.
         """
-        if config:
-            self.config = config
-        else:
-            self.config = FVHDConfig(
-                n_components=n_components,
-                nn=nn,
-                rn=rn,
-                c=c,
-                optimizer=optimizer,
-                optimizer_kwargs=optimizer_kwargs,
-                epochs=epochs,
-                eta=eta,
-                device=device,
-                autoadapt=autoadapt,
-                velocity_limit=velocity_limit,
-                verbose=verbose,
-                mutual_neighbors_epochs=mutual_neighbors_epochs,
-                mutual_helper_factor=mutual_helper_factor,
-                metric=metric,
-                n_jobs=n_jobs,
-                schedule=schedule,
-                init=init,
+        self.n_components = n_components
+        self.nn = nn
+        self.rn = rn
+        self.c = c
+        self.optimizer = optimizer
+        self.optimizer_kwargs = optimizer_kwargs
+        self.epochs = epochs
+        self.eta = eta
+        self.device = device
+        self.autoadapt = autoadapt
+        self.schedule = schedule
+        self.init = init
+        self.random_state = random_state
+        self.velocity_limit = velocity_limit
+        self.verbose = verbose
+        self.mutual_neighbors_epochs = mutual_neighbors_epochs
+        self.mutual_helper_factor = mutual_helper_factor
+        self.metric = metric
+        self.n_jobs = n_jobs
+        self.config = config
+        if isinstance(config, FVHDConfig):
+            self._expand_config(config)
+
+    def _expand_config(self, config: FVHDConfig) -> None:
+        fields = FVHDConfig.model_fields
+        changed = [
+            name for name in fields if _is_changed(getattr(self, name), fields[name].default)
+        ]
+        if changed:
+            raise ValueError(
+                f"Pass either config or keyword arguments, not both: {', '.join(changed)}"
             )
+        for name in fields:
+            setattr(self, name, getattr(config, name))
+        self.config = None
 
-        self.n_components = self.config.n_components
-        self.nn = self.config.nn
-        self.rn = self.config.rn
-        self.c = self.config.c
-        self.optimizer = self.config.optimizer
-        self.optimizer_kwargs = self.config.optimizer_kwargs
-        self.epochs = self.config.epochs
-        self.eta = self.config.eta
-        self.device = self.config.device
-        self.autoadapt = self.config.autoadapt
-        self.schedule = self.config.schedule
-        self.init = self.config.init
-        self.velocity_limit = self.config.velocity_limit
-        self.verbose = self.config.verbose
-        self.mutual_neighbors_epochs = self.config.mutual_neighbors_epochs
-        self.mutual_helper_factor = self.config.mutual_helper_factor
-        self.metric = self.config.metric
-        self.n_jobs = self.config.n_jobs
-
-        self.embedding_ = None
-        self._x = None
-        self._delta_x = None
-        self._current_epoch = 0
-        self._buffer_len = 10
-        self._curr_max_velo = None
-        self._curr_max_velo_idx = 0
-        self._max_velocity = 1.0
-        self._vel_dump = 0.95
-        self._step_size = self.eta
-        self._min_eta = 0.01
-        self._max_eta = 0.5
-        self._a = 0.9
-        self._b = 0.3
+    def _validated_config(self) -> FVHDConfig:
+        if self.config is not None:
+            raise TypeError("config must be an FVHDConfig passed to the constructor")
+        return FVHDConfig(**{name: getattr(self, name) for name in FVHDConfig.model_fields})
 
     def fit(self, X: np.ndarray | torch.Tensor, y=None, **kwargs):
         """
@@ -169,10 +185,10 @@ class FVHD(BaseEstimator, TransformerMixin):
         rn_idx: np.ndarray | None = fit_params.get("rn_idx")
         mutual_idx: np.ndarray | None = fit_params.get("mutual_idx")
         graph = fit_params.get("graph")  # type: Graph | None
-        if isinstance(X, torch.Tensor):
-            X_np = X.cpu().numpy()
-        else:
-            X_np = X
+        self._schedule = self._validated_config().schedule
+        generator = _torch_generator(self.random_state)
+        X_np = X.cpu().numpy() if isinstance(X, torch.Tensor) else X
+        X_np = validate_data(self, X_np, dtype=[np.float64, np.float32], ensure_min_samples=2)
 
         if graph is not None:
             if hasattr(graph, "indexes") and graph.indexes is not None:
@@ -188,14 +204,15 @@ class FVHD(BaseEstimator, TransformerMixin):
         if rn_idx is not None:
             rn_tensor = torch.tensor(rn_idx[:, : self.rn].astype(np.int32)).to(self.device)
         else:
-            rn_tensor = torch.randint(0, self._n_samples, (self._n_samples, self.rn)).to(
-                self.device
-            )
+            rn_shape = (self._n_samples, self.rn)
+            rn_tensor = torch.randint(self._n_samples, rn_shape, generator=generator)
+            rn_tensor = rn_tensor.to(self.device)
 
         nn_tensor_flat = nn_tensor.reshape(-1)
         rn_tensor_flat = rn_tensor.reshape(-1)
 
-        self._x = initial_positions(X_np, self.init, self.n_components, self.device)[:, None]
+        positions = initial_positions(X_np, self.init, self.n_components, self.device, generator)
+        self._x = positions[:, None]
         self._delta_x = torch.zeros_like(self._x)
 
         if self.optimizer is None:
@@ -326,12 +343,13 @@ class FVHD(BaseEstimator, TransformerMixin):
         assert self._x is not None, "self._x must be initialized"
 
         self._curr_max_velo = torch.zeros(self._buffer_len, device=self.device)
+        self._curr_max_velo_idx = 0
         self._step_size = self.eta
 
         for i in range(self.epochs):
             self._current_epoch = i
-            if self.schedule != "autoadapt":
-                self._step_size = self.eta * STEP_FACTORS[self.schedule](i / self.epochs)
+            if self._schedule != "autoadapt":
+                self._step_size = self.eta * STEP_FACTORS[self._schedule](i / self.epochs)
 
             current_NN = NN
             current_NN_new = nn_new
@@ -386,7 +404,7 @@ class FVHD(BaseEstimator, TransformerMixin):
 
         self._x += self._step_size * self._delta_x
 
-        if self.schedule == "autoadapt":
+        if self._schedule == "autoadapt":
             self._auto_adaptation(sqrt_velocity)
 
         if self.velocity_limit:

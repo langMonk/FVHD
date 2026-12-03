@@ -24,6 +24,9 @@ class FVHDConfig(BaseModel):
     init: Init | np.ndarray = Field(
         default="pca", description="Initial embedding: pca, random or an array."
     )
+    random_state: int | np.random.RandomState | None = Field(
+        default=None, description="Seed for the start and the random neighbors."
+    )
     device: str = Field(default="cpu", description="Computing device (cpu, cuda, mps).")
     autoadapt: bool | None = Field(default=None, description="Deprecated, use schedule.")
     velocity_limit: bool = Field(default=True, description="Enable velocity limiting.")
