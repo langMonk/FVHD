@@ -62,6 +62,8 @@ The mutual graph has the same shape as the neighbour graph. Where a neighbour is
 
 In the late phase, kept neighbours attract with a force of constant size, whatever their distance. A neighbour is kept if the point is among its `nn * mutual_helper_factor` nearest neighbours. A graph you pass needs that many columns for the full filter; with fewer, the filter uses the columns it has. With the default `nn=8` that is 32 columns, as in the example above.
 
+The filter keeps the edges whose two points list each other. viskit's `Reverse` generator does the opposite: it removes those edges and keeps the one-sided ones, unless all of a point's edges are mutual. In the benchmark (3 seeds), that direction lowered `cf10` from 0.964 to 0.935 on MNIST, from 0.674 to 0.604 on EMNIST and from 0.985 to 0.969 on the digits. That is below the 0.959, 0.643 and 0.982 of a late phase on the unfiltered graph. It raised triplet accuracy by at most 0.007. On the grid and the torus every edge is mutual, so the direction makes no difference there.
+
 The constant-size force is the gradient of the Euclidean distance, not of the L1 norm that ICCS 2023 describes. A true Manhattan force and a Huber-like force both scored lower on MNIST, EMNIST and the torus, and higher on the grid. Many points move at the velocity limit in this phase, so the decaying step size sets how far they move, and a late phase of 600 epochs gave the same scores as 300.
 
 The late phase raises class purity a lot but lowers global structure. With the default targets, `cf10` rises from 0.669 to 0.964 on MNIST and from 0.171 to 0.674 on EMNIST, while triplet accuracy falls from 0.691 to 0.632 and from 0.667 to 0.617. Without the late phase FVHD keeps about as much global structure as PCA (0.690 on MNIST, 0.674 on EMNIST), so set `mutual_neighbors_epochs=None` if that matters more than the classes.
@@ -137,6 +139,10 @@ In the benchmark (5 seeds, default mode), the weights keep more of each neighbou
 | Digits | 0.447 → 0.478 | 0.374 → 0.392 | 0.695 → 0.703 | 0.934 → 0.912 |
 
 With `rn_targets="unit"`, the earlier default, they cost less class purity (`cf100` 0.961 → 0.957 on MNIST and 0.619 → 0.592 on EMNIST) and raised the grid's `AUC R_NX` (0.694 → 0.713); 30 neighbours then gave a little less of both. The option is off by default: it was tested on these five datasets only, and it adds weights to the binary graph of the published method.
+
+With Adam (`lr=0.1`, 3 seeds) the weights help more. `cf10` rises from 0.864 to 0.903 on MNIST, from 0.246 to 0.314 on EMNIST and from 0.964 to 0.976 on the digits. `Q_NX(15)` and `AUC R_NX` rise on every dataset except the grid, where they fall from 0.831 to 0.818 and from 0.819 to 0.816.
+
+UMAP-style weights were compared too (3 seeds): the fuzzy union of the membership strengths from 15-neighbour distances, scaled to a mean of 1. They lost less class purity than the Jaccard weights (EMNIST `cf100` 0.612 against 0.584) but gained less (MNIST `Q_NX(15)` 0.255 against 0.282). Jaccard weights raised to the power 0.5 land at almost the same point. Against them, the UMAP-style weights scored 0.008–0.019 higher in `AUC R_NX` on the images and the torus, but lower in `Q_NX(15)` on the grid (0.737 against 0.763) and the torus (0.619 against 0.644). They also need the neighbour distances and a search per point, so FVHD offers only the Jaccard weights.
 
 ## Example with MNIST
 
