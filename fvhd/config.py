@@ -1,7 +1,10 @@
 import warnings
 from typing import Any, Literal
 
+import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from .initialization import Init
 
 Schedule = Literal["linear", "cosine", "constant", "autoadapt"]
 
@@ -18,6 +21,9 @@ class FVHDConfig(BaseModel):
     epochs: int = Field(default=2000, description="Number of optimization epochs.")
     eta: float = Field(default=0.2, description="Initial learning rate / Step size.")
     schedule: Schedule = Field(default="linear", description="How the step size changes.")
+    init: Init | np.ndarray = Field(
+        default="pca", description="Initial embedding: pca, random or an array."
+    )
     device: str = Field(default="cpu", description="Computing device (cpu, cuda, mps).")
     autoadapt: bool | None = Field(default=None, description="Deprecated, use schedule.")
     velocity_limit: bool = Field(default=True, description="Enable velocity limiting.")

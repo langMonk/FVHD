@@ -87,11 +87,22 @@ embeddings = fvhd.fit_transform(X)
 - `eta`: Initial learning rate (default: 0.2)
 - `schedule`: How the learning rate changes: `"linear"` decay to zero (default), `"cosine"`, `"constant"` or `"autoadapt"`
 - `epochs`: Number of optimization epochs (default: 2000)
+- `init`: Initial embedding: `"pca"` (default), `"random"` or an array of shape `(N, n_components)`
 - `device`: Computation device ("cpu", "cuda", "mps")
 - `autoadapt`: Deprecated; `True` selects `schedule="autoadapt"` and `False` selects `schedule="constant"`
 - `velocity_limit`: Enable velocity limiting for stability
 - `mutual_neighbors_epochs`: Length of the late phase, in epochs (default: 300; `None` turns it off)
 - `mutual_helper_factor`: Size of the late-phase helper graph, in multiples of `nn` (default: 4)
+
+### Initialisation
+
+The first principal components are scaled to a standard deviation of 1 and get a tiny random jitter, so that duplicate points do not start at the same position. If PCA is impossible, because the data is constant or has fewer columns than `n_components`, the start is random.
+
+Every fit starts afresh. To continue from an earlier embedding, pass it as `init`:
+
+```python
+longer = FVHD(init=embeddings, epochs=500).fit_transform(X)
+```
 
 ### Choosing `nn` and `c`
 
