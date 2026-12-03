@@ -234,19 +234,16 @@ class FVHD(BaseEstimator):
             rn_tensor = rn_tensor.to(self.device)
             self._resample_every = 0 if self.optimizer else self.rn_resample_every
 
-        nn_tensor_flat = nn_tensor.reshape(-1)
-        rn_tensor_flat = rn_tensor.reshape(-1)
-
         positions = initial_positions(X_np, self.init, self.n_components, self.device, generator)
         self._x = positions[:, None]
         self._resample_generator = device_generator(generator, self.device)
         self._delta_x = torch.zeros_like(self._x)
 
+        nn_tensor_flat = nn_tensor.reshape(-1)
+        rn_tensor_flat = rn_tensor.reshape(-1)
         if self.optimizer is None:
-            # Ensure mutual_idx is not None for type checker
-            mutual_idx_safe = mutual_idx if mutual_idx is not None else np.array([], dtype=np.int64)
             self.embedding_ = self._force_directed_method(
-                x_data, nn_tensor_flat, rn_tensor_flat, mutual_idx_safe
+                nn_tensor_flat, rn_tensor_flat, mutual_idx
             )
         else:
             self.embedding_ = self._optimizer_method(
@@ -345,39 +342,34 @@ class FVHD(BaseEstimator):
             self._x.shape[0], -1, self.n_components
         )
         diffs = self._x - target_points
-        dist = torch.sqrt(torch.sum((diffs + 1e-8) * (diffs + 1e-8), dim=-1, keepdim=True))
+        dist = torch.linalg.vector_norm(diffs + 1e-8, dim=-1, keepdim=True)
         return diffs, dist
 
     def _force_directed_method(
-        self,
-        X_tensor: torch.Tensor,
-        NN: torch.Tensor,
-        RN: torch.Tensor,
-        mutual_indexes: np.ndarray,
+        self, NN: Tensor, RN: Tensor, mutual_indexes: np.ndarray | None
     ) -> np.ndarray:
         """
         Force-directed graph layout optimization.
 
         This is the core custom implementation of the FVHD algorithm. It does not use
         autograd but manually computes forces and updates positions using a
-        momentum-based update rule with velocity limiting and auto-adaptive
-        learning rate.
+        momentum-based update rule with velocity limiting and a step-size schedule.
 
         Args:
-            X_tensor (torch.Tensor): Input data tensor (N x D).
-            NN (torch.Tensor): Nearest neighbor indices (N x k).
-            RN (torch.Tensor): Random neighbor indices (N x r).
-            mutual_indexes (np.ndarray): Indices of mutual nearest neighbors.
+            NN (torch.Tensor): Flat nearest neighbor indices (N * nn).
+            RN (torch.Tensor): Flat random neighbor indices (N * rn).
+            mutual_indexes (Optional[np.ndarray]): Late-phase neighbor indices (N x nn).
 
         Returns:
             np.ndarray: The resulting embedding (N x n_components).
         """
-        nn_new = NN.reshape(X_tensor.shape[0], self.nn, 1)
-        nn_new = (
-            nn_new.expand(-1, -1, self.n_components).reshape(-1, self.n_components).to(torch.long)
-        )
-
         assert self._x is not None, "self._x must be initialized"
+        NN = NN.long()
+        late_NN = None
+        if self.mutual_neighbors_epochs and mutual_indexes is not None:
+            late_NN = torch.as_tensor(
+                mutual_indexes[:, : self.nn].astype(np.int64), device=self.device
+            ).reshape(-1)
 
         self._curr_max_velo = torch.zeros(self._buffer_len, device=self.device)
         self._curr_max_velo_idx = 0
@@ -388,28 +380,13 @@ class FVHD(BaseEstimator):
             if self._schedule != "autoadapt":
                 self._step_size = self.eta * STEP_FACTORS[self._schedule](i / self.epochs)
 
-            RN = self._resample(i, RN)
-            rn_new = RN.to(torch.long)[:, None].expand(-1, self.n_components)
-
-            current_NN = NN
-            current_NN_new = nn_new
-
-            if self._in_late_phase():
-                mutual_nn = (
-                    torch.tensor(mutual_indexes[:, : self.nn].astype(np.int32))
-                    .to(self.device)
-                    .reshape(-1)
-                )
-                current_NN = mutual_nn
-                current_NN_new = current_NN.reshape(X_tensor.shape[0], self.nn, 1)
-                current_NN_new = current_NN_new.expand(-1, -1, self.n_components).reshape(
-                    -1, self.n_components
-                )
-                current_NN_new = current_NN_new.to(torch.long)
-
-            loss = self.__force_directed_step(current_NN, RN, current_NN_new, rn_new)
+            RN = self._resample(i, RN).long()
+            neighbors = late_NN if late_NN is not None and self._in_late_phase() else NN
+            nn_dist, rn_dist = self.__force_directed_step(neighbors, RN)
 
             if self.verbose and i % 100 == 0:
+                late = self._in_late_phase()
+                loss = stress(nn_dist, rn_dist, self.c, late, self._nn_weights) / self._n_samples
                 print(f"\rEpoch {i}/{self.epochs} loss: {loss.item():.4f}", end="")
 
         if self.verbose:
@@ -417,39 +394,36 @@ class FVHD(BaseEstimator):
 
         return self._x[:, 0].cpu().numpy()
 
-    def __force_directed_step(self, NN, RN, NN_new, RN_new):
+    def __force_directed_step(self, NN: Tensor, RN: Tensor) -> tuple[Tensor, Tensor]:
         """
         Perform a single step of force-directed optimization.
 
         Returns:
-             Tensor: The scalar loss value for this step.
+             tuple[Tensor, Tensor]: The neighbor and random-pair distances before the step.
         """
         nn_diffs, nn_dist = self._calculate_distances(NN)
         rn_diffs, rn_dist = self._calculate_distances(RN)
 
-        f_nn, f_rn = self.__compute_forces(rn_dist, nn_diffs, rn_diffs, nn_dist, NN_new, RN_new)
+        f_nn, f_rn = self.__compute_forces(rn_dist, nn_diffs, rn_diffs, nn_dist, NN, RN)
 
-        f = -f_nn - self.c * f_rn
         assert self._delta_x is not None, "self._delta_x must be initialized"
-        self._delta_x = self._a * self._delta_x + self._b * f
-
-        squared_velocity = torch.sum(self._delta_x * self._delta_x, dim=-1)
-        sqrt_velocity = torch.sqrt(squared_velocity)
+        assert self._x is not None, "self._x must be initialized"
+        self._delta_x.mul_(self._a).sub_(f_nn, alpha=self._b).sub_(f_rn, alpha=self._b * self.c)
+        speed = torch.linalg.vector_norm(self._delta_x, dim=-1)
 
         if self.velocity_limit:
-            scale = self._max_velocity / (sqrt_velocity + 1e-8)
-            self._delta_x *= scale.clamp(max=1.0)[..., None]
+            scale = (self._max_velocity / (speed + 1e-8)).clamp_(max=1.0)
+            self._delta_x *= scale[..., None]
 
-        self._x += self._step_size * self._delta_x
+        self._x.add_(self._delta_x, alpha=self._step_size)
 
         if self._schedule == "autoadapt":
-            self._auto_adaptation(sqrt_velocity)
+            self._auto_adaptation(speed)
 
         if self.velocity_limit:
             self._delta_x *= self._vel_dump
 
-        late = self._in_late_phase()
-        return stress(nn_dist, rn_dist, self.c, late, self._nn_weights) / self._n_samples
+        return nn_dist, rn_dist
 
     def _auto_adaptation(self, sqrt_velocity):
         """
@@ -474,13 +448,12 @@ class FVHD(BaseEstimator):
             return False
         return self.epochs - self._current_epoch <= self.mutual_neighbors_epochs
 
-    def __compute_forces(self, rn_dist, nn_diffs, rn_diffs, nn_dist, NN_new, RN_new):
+    def __compute_forces(self, rn_dist, nn_diffs, rn_diffs, nn_dist, NN, RN):
         """
         Compute total forces acting on each point.
         """
         if self._in_late_phase():
-            nn_attraction = 1.0 / (nn_dist + 1e-8)
-            f_nn = nn_attraction * nn_diffs
+            f_nn = nn_diffs / (nn_dist + 1e-8)
         else:
             f_nn = nn_diffs
         if self._nn_weights is not None:
@@ -488,14 +461,9 @@ class FVHD(BaseEstimator):
 
         f_rn = (rn_dist - 1) / (rn_dist + 1e-8) * rn_diffs
 
-        NN_new_3d = NN_new.view(self._n_samples, -1, self.n_components)
-        RN_new_3d = RN_new.view(self._n_samples, -1, self.n_components)
+        return self._net_force(f_nn, NN), self._net_force(f_rn, RN)
 
-        minus_f_nn = torch.zeros_like(f_nn).scatter_add_(0, NN_new_3d, f_nn)
-        minus_f_rn = torch.zeros_like(f_rn).scatter_add_(0, RN_new_3d, f_rn)
-
-        f_nn -= minus_f_nn
-        f_rn -= minus_f_rn
-        f_nn = torch.sum(f_nn, dim=1, keepdim=True)
-        f_rn = torch.sum(f_rn, dim=1, keepdim=True)
-        return f_nn, f_rn
+    def _net_force(self, pair_forces: Tensor, partners: Tensor) -> Tensor:
+        flat = pair_forces.reshape(-1, self.n_components)
+        reaction = torch.zeros_like(pair_forces[:, 0]).index_add_(0, partners, flat)
+        return pair_forces.sum(dim=1, keepdim=True) - reaction[:, None]

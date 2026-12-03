@@ -28,7 +28,7 @@ def expected_neighbors(X, k):
 def neighbors_used_by_fit(monkeypatch, X, nn, **fit_params):
     used = {}
 
-    def capture(self, x_data, nn_flat, rn_flat, mutual_idx):
+    def capture(self, nn_flat, rn_flat, mutual_idx):
         used["nn"] = nn_flat.numpy().reshape(len(X), nn)
         return np.zeros((len(X), 2))
 

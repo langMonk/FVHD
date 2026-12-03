@@ -34,9 +34,8 @@ def test_force_is_half_the_stress_gradient(epoch, weighted):
     nn, rn = random_pairs(NN, 1), random_pairs(RN, 2)
     nn_diffs, nn_dist = model._calculate_distances(nn)
     rn_diffs, rn_dist = model._calculate_distances(rn)
-    targets = [pairs[:, None].expand(-1, 2) for pairs in (nn, rn)]
     f_nn, f_rn = getattr(model, "_FVHD__compute_forces")(
-        rn_dist, nn_diffs.clone(), rn_diffs.clone(), nn_dist, *targets
+        rn_dist, nn_diffs.clone(), rn_diffs.clone(), nn_dist, nn, rn
     )
 
     assert model._x is not None
