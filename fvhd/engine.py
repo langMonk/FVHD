@@ -18,6 +18,7 @@ ETA_CHANGE = 1.01
 RECOMPILE_LIMIT = 64
 COMPILE_AFTER = 3e8
 COMPILE_AFTER_LOADED = 1e8
+MAX_UNROLLED_SUM = 64
 
 
 @dataclass(frozen=True)
@@ -137,7 +138,14 @@ class Backend:
         if compile is None:
             compile = worth_compiling(self.device, point_epochs)
         self.compiled = compile
-        self._step: Callable = torch.compile(force_step) if compile else force_step
+        self._step: Callable = force_step
+        if compile:
+            # Shapes stay static: a symbolic point count makes every index computation slower.
+            self._step = torch.compile(
+                force_step,
+                dynamic=False,
+                options={"unroll_reductions_threshold": MAX_UNROLLED_SUM + 1},
+            )
 
     def step(
         self, *args: Any, may_compile: bool = False, **options: Any

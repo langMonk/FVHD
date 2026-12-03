@@ -82,7 +82,7 @@ def test_a_failed_compile_falls_back_to_the_plain_step(monkeypatch):
     def broken(*args, **kwargs):
         raise RuntimeError("no compiler")
 
-    monkeypatch.setattr(torch, "compile", lambda function: broken)
+    monkeypatch.setattr(torch, "compile", lambda function, **options: broken)
     with pytest.warns(UserWarning, match="running without it"):
         embedding = FVHD(epochs=20, compile=True, verbose=False, random_state=0).fit_transform(X)
 
