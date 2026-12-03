@@ -62,6 +62,10 @@ The mutual graph has the same shape as the neighbour graph. Where a neighbour is
 
 In the late phase, kept neighbours attract with a force of constant size, whatever their distance. A neighbour is kept if the point is among its `nn * mutual_helper_factor` nearest neighbours. A graph you pass needs that many columns for the full filter; with fewer, the filter uses the columns it has. With the default `nn=8` that is 32 columns, as in the example above.
 
+The constant-size force is the gradient of the Euclidean distance, not of the L1 norm that ICCS 2023 describes. A true Manhattan force and a Huber-like force both scored lower on MNIST, EMNIST and the torus, and higher on the grid. Many points move at the velocity limit in this phase, so the decaying step size sets how far they move, and a late phase of 600 epochs gave the same scores as 300.
+
+The late phase raises class purity a lot but lowers global structure: triplet accuracy falls from 0.633 to 0.610 on MNIST and from 0.629 to 0.591 on EMNIST. Set `mutual_neighbors_epochs=None` if global structure matters more.
+
 ## Example with MNIST
 
 ```python
