@@ -83,6 +83,7 @@ embeddings = fvhd.fit_transform(X)
 - `n_components`: Output dimensionality (default: 2)
 - `nn`: Number of nearest neighbors (default: 8)
 - `rn`: Number of random neighbors (default: 2)
+- `rn_resample_every`: Epochs between new random neighbours (default: 1; `0` draws them once, as in the published method). Ignored with an `optimizer`, which always keeps them fixed
 - `c`: Repulsion strength coefficient (default: 0.1)
 - `eta`: Initial learning rate (default: 0.2)
 - `schedule`: How the learning rate changes: `"linear"` decay to zero (default), `"cosine"`, `"constant"` or `"autoadapt"`
