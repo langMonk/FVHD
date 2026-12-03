@@ -5,6 +5,7 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from .base import GraphData
+from .binary import read_graph
 
 
 class Graph:
@@ -44,52 +45,19 @@ class Graph:
             raise ValueError("Graph not initialized")
         return self.indexes[n]
 
-    def load_binary(self, path: Path, nn_count: int) -> None:
+    def load_binary(self, path: str | Path, nn_count: int) -> None:
         """
         Loads graph data from a binary file.
 
         Args:
-            path (Path): Path to the binary file.
+            path (str | Path): Path to the binary file.
             nn_count (int): Number of nearest neighbors to load per point.
+
+        Raises:
+            ValueError: If the file is not a complete graph file or stores fewer
+            than nn_count neighbors per point.
         """
-        with open(path, "rb") as f:
-            self._read_header(f)
-            self._load_binary_data(f, nn_count)
-
-    @staticmethod
-    def _read_header(file) -> tuple[int, int]:
-        """Reads and validates the file header."""
-        header = file.readline().decode("ascii").split(";")
-        data_count, overall_nn_count, _ = map(int, header)
-
-        magic_number = int.from_bytes(file.read(8), byteorder="little")
-        if magic_number != 0x01020304:
-            raise ValueError("Invalid file format")
-
-        return data_count, overall_nn_count
-
-    def _load_binary_data(self, file, nn_count: int) -> None:
-        """Loads the binary data body."""
-        data_count, overall_nn_count = self._read_header(file)
-
-        self.indexes = np.empty([data_count, nn_count], dtype=np.int64)
-        self.distances = np.empty([data_count, nn_count], dtype=np.float32)
-
-        total_entries = data_count * overall_nn_count
-        current_row = current_col = 0
-
-        for _ in range(total_entries):
-            idx = int.from_bytes(file.read(8), byteorder="little")
-            distance = np.frombuffer(file.read(4), dtype=np.float32)[0]
-
-            if current_col < nn_count:
-                self.indexes[current_row, current_col] = idx
-                self.distances[current_row, current_col] = distance
-
-            current_col += 1
-            if current_col == overall_nn_count:
-                current_row += 1
-                current_col = 0
+        self.indexes, self.distances = read_graph(path, nn_count)
 
     def get_conflicting_neighbors(self, labels: pd.Series) -> pd.Series:
         """

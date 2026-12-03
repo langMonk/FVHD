@@ -124,6 +124,28 @@ The defaults were picked on MNIST, EMNIST, a 2D grid and a torus. `nn=5, c=0.2` 
 
 Fitting warns if the largest connected part of the neighbour graph holds less than 90% of the points. Parts that are not connected are placed arbitrarily relative to each other, so a larger `nn` usually helps. The smallest `nn` that connects the graph is a lower limit, not a good default: on the same data it gave lower class purity for the images and lower `AUC R_NX` for the grid and torus than `nn=8`.
 
+## Saving a Neighbour Graph
+
+The neighbour search can be done once and its graph reused:
+
+```python
+generator.save_binary("graph.bin")
+
+graph = Graph()
+graph.load_binary("graph.bin", nn_count=32)
+embeddings = fvhd.fit_transform(X, graph=graph)
+```
+
+`nn_count` can be smaller than the number of stored neighbours; the nearest ones are loaded. Files that are truncated or have rows of different lengths are rejected.
+
+The layout is the one [viskit](https://github.com/langMonk/viskit) loads, with little-endian values and no padding:
+
+| Part | Content |
+|---|---|
+| Header | ASCII text `<points>;<neighbours per point>;8`, then a newline |
+| Magic number | `0x01020304` as a 64-bit integer |
+| Edges | For each point in order, for each neighbour from nearest to farthest: its index (int64) and distance (float32) |
+
 ## Benchmarks
 
 Quality and speed benchmarks, with committed baseline results, are described in [benchmarks/README.md](benchmarks/README.md).

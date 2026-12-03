@@ -1,6 +1,5 @@
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -8,6 +7,7 @@ from numpy.typing import NDArray
 from sklearn.neighbors import NearestNeighbors
 
 from .base import GraphData
+from .binary import write_graph
 from .graph import Graph
 from .neighbors import keep_mutual
 
@@ -65,12 +65,12 @@ class NeighborGenerator:
             GraphData(indexes=mutual_indexes, distances=mutual_distances)
         )
 
-    def save_binary(self, path: Path) -> None:
+    def save_binary(self, path: str | Path) -> None:
         """
         Saves the generated graph to a binary file.
 
         Args:
-            path (Path): Destination file path.
+            path (str | Path): Destination file path.
 
         Raises:
             RuntimeError: If the graph has not been generated yet.
@@ -78,20 +78,4 @@ class NeighborGenerator:
         if self.indexes is None or self.distances is None:
             raise RuntimeError("Run search before saving results")
 
-        with open(path, "wb") as f:
-            header = f"{self.N};{self.nn};8\n".encode("ascii")
-            f.write(header)
-            f.write((0x01020304).to_bytes(8, byteorder="little"))
-
-            mask = np.arange(len(self.indexes))[:, None] != self.indexes
-            valid_idx_rows, valid_idx_cols = np.where(mask)
-
-            valid_indexes = self.indexes[valid_idx_rows, valid_idx_cols]
-            valid_distances = self.distances[valid_idx_rows, valid_idx_cols]
-
-            dt = np.dtype([("idx", "<i8"), ("dist", "<f4")])
-            combined: Any = np.empty(len(valid_indexes), dtype=dt)
-            combined["idx"] = valid_indexes
-            combined["dist"] = valid_distances.astype(np.float32)
-
-            f.write(combined.tobytes())
+        write_graph(path, self.indexes, self.distances)
