@@ -66,12 +66,12 @@ if __name__ == "__main__":
         rn=2,
         c=0.2,
         eta=0.2,
+        schedule="linear",
         optimizer=None,
         optimizer_kwargs={"lr": 0.1},
         epochs=2000,
         device="mps",
         velocity_limit=True,
-        autoadapt=True,
         mutual_neighbors_epochs=100,
     )
 

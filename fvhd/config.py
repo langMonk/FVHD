@@ -1,6 +1,9 @@
-from typing import Any
+import warnings
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+Schedule = Literal["linear", "cosine", "constant", "autoadapt"]
 
 
 class FVHDConfig(BaseModel):
@@ -13,9 +16,10 @@ class FVHDConfig(BaseModel):
     rn: int = Field(default=2, description="Number of random neighbors.")
     c: float = Field(default=0.2, description="Attraction/Repulsion balance coefficient.")
     epochs: int = Field(default=2000, description="Number of optimization epochs.")
-    eta: float = Field(default=0.2, description="Learning rate / Step size.")
+    eta: float = Field(default=0.2, description="Initial learning rate / Step size.")
+    schedule: Schedule = Field(default="linear", description="How the step size changes.")
     device: str = Field(default="cpu", description="Computing device (cpu, cuda, mps).")
-    autoadapt: bool = Field(default=True, description="Enable auto-adaptation of learning rate.")
+    autoadapt: bool | None = Field(default=None, description="Deprecated, use schedule.")
     velocity_limit: bool = Field(default=True, description="Enable velocity limiting.")
     verbose: bool = Field(default=True, description="Enable verbose output.")
     mutual_neighbors_epochs: int | None = Field(
@@ -32,3 +36,15 @@ class FVHDConfig(BaseModel):
     )
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    @model_validator(mode="after")
+    def _resolve_deprecated_autoadapt(self) -> "FVHDConfig":
+        if self.autoadapt is not None:
+            self.schedule = "autoadapt" if self.autoadapt else "constant"
+            self.autoadapt = None
+            warnings.warn(
+                f"autoadapt is deprecated and overrides schedule; use schedule={self.schedule!r}",
+                FutureWarning,
+                stacklevel=2,
+            )
+        return self
