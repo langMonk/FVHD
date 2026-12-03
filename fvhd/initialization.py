@@ -13,16 +13,17 @@ PCA_JITTER = 1e-4
 
 
 def initial_positions(
-    X: NDArray,
+    X: NDArray | None,
     init: Init | NDArray,
     n_components: int,
     device: str,
     generator: torch.Generator | None = None,
+    n_points: int | None = None,
 ) -> Tensor:
-    shape = (len(X), n_components)
+    shape = (len(X) if X is not None else n_points or 0, n_components)
     if isinstance(init, np.ndarray):
         return _from_array(init, shape, device)
-    if init == "pca":
+    if init == "pca" and X is not None:
         projection = _principal_components(X, n_components)
         if projection is not None:
             jitter = PCA_JITTER * torch.randn(shape, generator=generator)

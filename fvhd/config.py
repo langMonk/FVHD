@@ -33,6 +33,9 @@ class FVHDConfig(BaseModel):
     rn_targets: RandomTargets = Field(
         default="distance", description="Target distance of random pairs: distance or unit."
     )
+    compile: bool | None = Field(
+        default=None, description="Compile the step; None decides by device and size."
+    )
     epochs: int = Field(default=2000, description="Number of optimization epochs.")
     eta: float = Field(default=0.2, description="Initial learning rate / Step size.")
     schedule: Schedule = Field(default="linear", description="How the step size changes.")

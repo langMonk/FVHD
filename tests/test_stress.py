@@ -3,71 +3,81 @@ import pytest
 import torch
 
 from fvhd import FVHD
+from fvhd.engine import add_reactions, force_step, pair_distances
 from fvhd.stress import stress
 
 N = 40
 NN = 5
 RN = 2
+C = 0.3
 
 
-def model_at_epoch(epoch, kernel="stress", graded=False):
+def pairs(count, seed):
+    return torch.randint(N, (count, N), generator=torch.Generator().manual_seed(seed))
+
+
+def half_gradient_and_net_force(kernel, graded, weighted, late, per_column):
     generator = torch.Generator().manual_seed(0)
-    model = FVHD(nn=NN, rn=RN, c=0.3, epochs=100, mutual_neighbors_epochs=20, verbose=False)
-    model._n_samples = N
-    model._current_epoch = epoch
-    model._c = 0.3
-    model._kernel = kernel
-    if graded:
-        model._rn_targets = 0.5 + torch.rand((N, RN, 1), dtype=torch.float64, generator=generator)
-    model._x = torch.randn((N, 1, 2), dtype=torch.float64, generator=generator)
-    return model
+    x = torch.randn((N, 2), dtype=torch.float64, generator=generator)
+    neighbors, partners = pairs(NN, 1), pairs(RN, 2)
+    targets = 0.5 + torch.rand((RN, N), dtype=torch.float64, generator=generator)
+    if not graded:
+        targets = torch.ones_like(targets)
+    weights = torch.rand((NN, N), dtype=torch.float64, generator=generator) if weighted else None
+    params = torch.tensor([0.0, 1.0, C, 0.0, 1.0], dtype=torch.float64)
 
+    _, velocity, _, _ = force_step(
+        x,
+        torch.zeros_like(x),
+        torch.tensor(0.0),
+        torch.zeros(10),
+        neighbors,
+        partners,
+        targets,
+        torch.arange(RN),
+        weights,
+        params,
+        kernel=kernel,
+        late=late,
+        limit=False,
+        autoadapt=False,
+        per_column=per_column,
+    )
 
-def random_pairs(count, seed):
-    return torch.randint(N, (N * count,), generator=torch.Generator().manual_seed(seed))
+    x.requires_grad_()
+    near, far = pair_distances(x, neighbors), pair_distances(x, partners)
+    stress(near, far, C, late, weights, kernel, targets).backward()
+    assert x.grad is not None
+    return x.grad / 2, -velocity
 
 
 @pytest.mark.parametrize(
     ("kernel", "graded"), [("stress", False), ("stress", True), ("cauchy", False)]
 )
 @pytest.mark.parametrize("weighted", [False, True])
-@pytest.mark.parametrize("epoch", [0, 90])
-def test_force_is_half_the_stress_gradient(epoch, weighted, kernel, graded):
-    model = model_at_epoch(epoch, kernel, graded)
-    if weighted:
-        model._nn_weights = torch.rand(
-            (N, NN, 1), dtype=torch.float64, generator=torch.Generator().manual_seed(3)
-        )
-    nn, rn = random_pairs(NN, 1), random_pairs(RN, 2)
-    nn_diffs, nn_dist = model._calculate_distances(nn)
-    rn_diffs, rn_dist = model._calculate_distances(rn)
-    f_nn, f_rn = getattr(model, "_FVHD__compute_forces")(
-        rn_dist, nn_diffs.clone(), rn_diffs.clone(), nn_dist, nn, rn
+@pytest.mark.parametrize("late", [False, True])
+@pytest.mark.parametrize("per_column", [False, True])
+def test_force_is_half_the_stress_gradient(kernel, graded, weighted, late, per_column):
+    half_gradient, net_force = half_gradient_and_net_force(
+        kernel, graded, weighted, late, per_column
     )
 
-    assert model._x is not None
-    model._x.requires_grad_()
-    _, nn_dist = model._calculate_distances(nn)
-    _, rn_dist = model._calculate_distances(rn)
-    model._stress(nn_dist, rn_dist, model._in_late_phase()).backward()
-
-    assert model._x.grad is not None
-    torch.testing.assert_close(f_nn + model._c * f_rn, model._x.grad / 2, atol=1e-6, rtol=1e-6)
+    torch.testing.assert_close(net_force, half_gradient, atol=1e-6, rtol=1e-6)
 
 
-@pytest.mark.parametrize("device", ["cpu", "mps"])
-def test_net_force_adds_each_pair_force_and_its_reaction(device):
+@pytest.mark.parametrize(("device", "per_column"), [("cpu", True), ("cpu", False), ("mps", False)])
+def test_reactions_push_back_on_each_partner(device, per_column):
     if device == "mps" and not torch.backends.mps.is_available():
         pytest.skip("MPS is not available")
-    model = model_at_epoch(0)
-    pair_forces = torch.randn((N, NN, 2), generator=torch.Generator().manual_seed(4))
-    partners = random_pairs(NN, 5)
-    expected = pair_forces.sum(dim=1).numpy()
-    np.subtract.at(expected, partners.numpy(), pair_forces.reshape(-1, 2).numpy())
+    forces = torch.randn((NN, N, 2), generator=torch.Generator().manual_seed(4))
+    partners = pairs(NN, 5)
+    expected = np.zeros((N, 2), dtype=np.float32)
+    np.add.at(expected, partners.reshape(-1).numpy(), forces.reshape(-1, 2).numpy())
 
-    net = model._net_force(pair_forces.to(device), partners.to(device))
+    total = torch.zeros((N, 2), device=device)
+    reactions = add_reactions(total, forces.to(device), partners.to(device), per_column)
 
-    np.testing.assert_allclose(net.squeeze(1).cpu().numpy(), expected, atol=1e-5)
+    np.testing.assert_allclose(reactions.cpu().numpy(), expected, atol=1e-5)
 
 
 def test_reported_stress_sums_over_edges():
@@ -89,7 +99,7 @@ def test_optimizer_result_does_not_depend_on_the_number_of_points(optimizer):
     copies = 5
     X = np.random.default_rng(0).normal(size=(N, 4)).astype(np.float32)
     nn_idx = FVHD(nn=NN, verbose=False, mutual_neighbors_epochs=None)._compute_graphs(X)[0]
-    rn_idx = random_pairs(RN, 3).numpy().reshape(N, RN)
+    rn_idx = pairs(RN, 3).T.numpy()
     init = np.random.default_rng(1).normal(size=(N, 2))
 
     def fit(n_copies):

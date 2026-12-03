@@ -28,8 +28,8 @@ def expected_neighbors(X, k):
 def neighbors_used_by_fit(monkeypatch, X, nn, **fit_params):
     used = {}
 
-    def capture(self, nn_flat, rn_flat, mutual_idx):
-        used["nn"] = nn_flat.numpy().reshape(len(X), nn)
+    def capture(self, engine):
+        used["nn"] = engine.graph.neighbors.T.numpy()
         return np.zeros((len(X), 2))
 
     monkeypatch.setattr(FVHD, "_force_directed_method", capture)

@@ -169,6 +169,7 @@ embeddings = fvhd.fit_transform(X)
 - `init`: Initial embedding: `"pca"` (default), `"random"` or an array of shape `(N, n_components)`
 - `random_state`: Seed for the start and the random neighbours (default: `None`, which follows `torch.manual_seed`)
 - `device`: Computation device ("cpu", "cuda", "mps")
+- `compile`: Compile the force step with `torch.compile` (default: `None`, which compiles on `"mps"` when the fit is long enough to repay it). Ignored with an `optimizer`. See [Devices and speed](#devices-and-speed)
 - `autoadapt`: Deprecated; `True` selects `schedule="autoadapt"` and `False` selects `schedule="constant"`
 - `velocity_limit`: Enable velocity limiting for stability
 - `mutual_neighbors_epochs`: Length of the late phase, in epochs (default: 300; `None` turns it off). Ignored with an `optimizer`
@@ -211,6 +212,27 @@ The defaults were picked on MNIST, EMNIST, a 2D grid and a torus. With distance 
 
 Fitting warns if the largest connected part of the neighbour graph holds less than 90% of the points. Parts that are not connected are placed arbitrarily relative to each other, so a larger `nn` usually helps. The smallest `nn` that connects the graph is a lower limit, not a good default: on the same data it gave lower class purity for the images and lower `AUC R_NX` for the grid and torus than `nn=8`.
 
+## Devices and speed
+
+After the neighbour search the fit runs on `device`. Only the graph, the start and the random pairs are copied there, and nothing is read back until the end, except the stress that `verbose` prints every 100 epochs.
+
+`compile` fuses each epoch into a few GPU kernels with `torch.compile`. The first fit in a process spends about 1.7 s on it, mostly importing the compiler, and each new data size or setting about 0.6 s more. So `compile=None` turns it on for `"mps"` only when points × epochs is at least 3 × 10⁸, for example 150,000 points over 2,000 epochs, or 10⁸ once the compiler is loaded (`torchvision` loads it, for example). Pass `compile=True` when fitting many times in one process. If compiling fails, the fit warns and runs without it. It is off by default on `"cuda"`, where it is untested, and on the CPU, where it failed to build on macOS.
+
+Milliseconds per epoch on an Apple M4 Max with the defaults (`nn=8`, `rn=2`, distance targets), from the difference between fits of 100 and 600 epochs:
+
+| Device | Points | `compile=False` | `compile=True` |
+|---|---|---|---|
+| `mps` | 60,000 | 0.67 | 0.094 |
+| `mps` | 1,000,000 | 5.7 | 1.8 |
+| `cpu` | 60,000 | 2.3 | – |
+| `cpu` | 1,000,000 | 18 | – |
+
+Compiled epochs of the late phase take up to a third longer. A fit of MNIST takes 0.24 s compiled, 1.45 s on `"mps"` without compiling and 4.8 s on the CPU. Fresh random pairs, with `rn_targets="unit"` or `kernel="cauchy"`, are drawn outside the compiled step and add about 0.1 ms per epoch.
+
+At its peak the device holds about 500 MiB per million points, measured without compiling, which keeps more temporary tensors. Half of it is the 32 candidate random partners of each point and their target distances; with `rn_targets="unit"` it is about 250 MiB.
+
+On a GPU the forces on a point are added in a varying order, so a test compares devices by quality rather than by coordinates: on the digits, every device must reach the class purity and trustworthiness of the CPU within 0.01.
+
 ## Saving a Neighbour Graph
 
 The neighbour search can be done once and its graph reused:
@@ -224,6 +246,15 @@ embeddings = fvhd.fit_transform(X, graph=graph)
 ```
 
 `nn_count` can be smaller than the number of stored neighbours; the nearest ones are loaded. Files that are truncated or have rows of different lengths are rejected.
+
+The graph is enough to fit without the data, which then never has to fit in memory. The start and the random pairs must not need `X`:
+
+```python
+fvhd = FVHD(init="random", rn_targets="unit")
+embeddings = fvhd.fit_transform(None, graph=graph)
+```
+
+`kernel="cauchy"` works without `X` too. Even with `X`, only the graph, the start and the random pairs are copied to the device, not `X` itself.
 
 The layout is the one [viskit](https://github.com/langMonk/viskit) loads, with little-endian values and no padding:
 

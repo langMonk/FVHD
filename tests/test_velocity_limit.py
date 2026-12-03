@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from fvhd import FVHD
+from fvhd import FVHD, engine
 
 X = np.random.default_rng(0).normal(size=(60, 4)).astype(np.float32)
 FAR_APART = np.random.default_rng(1).normal(scale=100, size=(60, 2))
@@ -9,19 +9,18 @@ DAMPED_LIMIT = FVHD._max_velocity * FVHD._vel_dump
 
 
 def speeds_after_first_steps(monkeypatch, init, velocity_limit=True):
+    speeds = []
+    step = engine.force_step
+
+    def traced(*args, **options):
+        result = step(*args, **options)
+        speeds.append(result[1].norm(dim=-1).numpy())
+        return result
+
+    monkeypatch.setattr(engine, "force_step", traced)
     model = FVHD(
         nn=3, epochs=5, init=init, velocity_limit=velocity_limit, verbose=False, random_state=0
     )
-    speeds = []
-    step = getattr(model, "_FVHD__force_directed_step")
-
-    def traced(*args):
-        loss = step(*args)
-        assert model._delta_x is not None
-        speeds.append(model._delta_x.norm(dim=-1).squeeze().numpy())
-        return loss
-
-    monkeypatch.setattr(model, "_FVHD__force_directed_step", traced)
     model.fit(X)
     return np.array(speeds)
 

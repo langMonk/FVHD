@@ -5,7 +5,7 @@ import pytest
 import torch
 from sklearn.base import clone
 
-from fvhd import FVHD
+from fvhd import FVHD, engine
 from fvhd.config import FVHDConfig
 from fvhd.schedules import STEP_FACTORS
 
@@ -19,13 +19,13 @@ def X():
 
 def step_sizes_used(monkeypatch, X, **options):
     used = []
-    step = getattr(FVHD, "_FVHD__force_directed_step")
+    step = engine.force_step
 
-    def traced(self, *args):
-        used.append(self._step_size)
-        return step(self, *args)
+    def traced(*args, **options):
+        used.append(float(args[2]))
+        return step(*args, **options)
 
-    monkeypatch.setattr(FVHD, "_FVHD__force_directed_step", traced)
+    monkeypatch.setattr(engine, "force_step", traced)
     torch.manual_seed(0)
     FVHD(nn=3, epochs=EPOCHS, verbose=False, **options).fit_transform(X)
     return np.array(used)
