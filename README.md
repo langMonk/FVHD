@@ -48,12 +48,9 @@ fvhd = FVHD(
     n_components=2,
     nn=5,
     rn=2,
-    c=0.1,
-    eta=0.2,
-    epochs=3000,
+    epochs=2000,
     device="cuda" if torch.cuda.is_available() else "cpu",
-    velocity_limit=True,
-    autoadapt=True
+    velocity_limit=True
 )
 
 embeddings = fvhd.fit_transform(X, graph=graph_knn)
@@ -72,9 +69,7 @@ fvhd = FVHD(
     n_components=2,
     nn=5,
     rn=2,
-    c=0.005,
-    eta=0.003,
-    epochs=3000,
+    epochs=2000,
     device="cuda"
 )
 
@@ -87,10 +82,11 @@ embeddings = fvhd.fit_transform(X)
 - `nn`: Number of nearest neighbors (default: 2)
 - `rn`: Number of random neighbors (default: 1)
 - `c`: Repulsion strength coefficient (default: 0.1)
-- `eta`: Learning rate (default: 0.1)
+- `eta`: Initial learning rate (default: 0.2)
+- `schedule`: How the learning rate changes: `"linear"` decay to zero (default), `"cosine"`, `"constant"` or `"autoadapt"`
 - `epochs`: Number of optimization epochs (default: 200)
 - `device`: Computation device ("cpu", "cuda", "mps")
-- `autoadapt`: Enable automatic learning rate adaptation
+- `autoadapt`: Deprecated; `True` selects `schedule="autoadapt"` and `False` selects `schedule="constant"`
 - `velocity_limit`: Enable velocity limiting for stability
 
 ## Benchmarks

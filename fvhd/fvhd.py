@@ -9,7 +9,8 @@ from torch.optim import Optimizer
 
 from knn import drop_self, keep_mutual
 
-from .config import FVHDConfig
+from .config import FVHDConfig, Schedule
+from .schedules import STEP_FACTORS
 
 
 class FVHD(BaseEstimator, TransformerMixin):
@@ -30,13 +31,14 @@ class FVHD(BaseEstimator, TransformerMixin):
         epochs: int = 2000,
         eta: float = 0.2,
         device: str = "cpu",
-        autoadapt: bool = True,
+        autoadapt: bool | None = None,
         velocity_limit: bool = True,
         verbose: bool = True,
         mutual_neighbors_epochs: int | None = 300,
         metric: str = "euclidean",
         n_jobs: int = -1,
         config: FVHDConfig | None = None,
+        schedule: Schedule = "linear",
     ) -> None:
         """
         Initialize FVHD.
@@ -49,15 +51,16 @@ class FVHD(BaseEstimator, TransformerMixin):
             optimizer (Optional[Type[Optimizer]]): PyTorch optimizer class.
             optimizer_kwargs (Dict[str, Any]): Arguments for the optimizer.
             epochs (int): Number of optimization epochs.
-            eta (float): Learning rate.
+            eta (float): Initial learning rate.
             device (str): Computation device ('cpu', 'cuda', 'mps').
-            autoadapt (bool): Enable automatic learning rate adaptation.
+            autoadapt (Optional[bool]): Deprecated, use schedule.
             velocity_limit (bool): Enable velocity limiting.
             verbose (bool): Print progress messages.
             mutual_neighbors_epochs (Optional[int])
             metric (str): Distance metric for KNN.
             n_jobs (int): Parallel jobs for KNN search.
             config (Optional[FVHDConfig]): Configuration object.
+            schedule (str): Step size over time: 'linear', 'cosine', 'constant' or 'autoadapt'.
         """
         if config:
             self.config = config
@@ -78,6 +81,7 @@ class FVHD(BaseEstimator, TransformerMixin):
                 mutual_neighbors_epochs=mutual_neighbors_epochs,
                 metric=metric,
                 n_jobs=n_jobs,
+                schedule=schedule,
             )
 
         self.n_components = self.config.n_components
@@ -90,6 +94,7 @@ class FVHD(BaseEstimator, TransformerMixin):
         self.eta = self.config.eta
         self.device = self.config.device
         self.autoadapt = self.config.autoadapt
+        self.schedule = self.config.schedule
         self.velocity_limit = self.config.velocity_limit
         self.verbose = self.config.verbose
         self.mutual_neighbors_epochs = self.config.mutual_neighbors_epochs
@@ -105,6 +110,7 @@ class FVHD(BaseEstimator, TransformerMixin):
         self._curr_max_velo_idx = 0
         self._max_velocity = 1.0
         self._vel_dump = 0.95
+        self._step_size = self.eta
         self._min_eta = 0.01
         self._max_eta = 0.5
         self._a = 0.9
@@ -285,9 +291,12 @@ class FVHD(BaseEstimator, TransformerMixin):
             self._delta_x = torch.zeros_like(self._x)
 
         self._curr_max_velo = torch.zeros(self._buffer_len, device=self.device)
+        self._step_size = self.eta
 
         for i in range(self.epochs):
             self._current_epoch = i
+            if self.schedule != "autoadapt":
+                self._step_size = self.eta * STEP_FACTORS[self.schedule](i / self.epochs)
 
             current_NN = NN
             current_NN_new = nn_new
@@ -340,9 +349,9 @@ class FVHD(BaseEstimator, TransformerMixin):
                 scale = self._max_velocity / (sqrt_velocity[mask] + 1e-8)
                 self._delta_x[mask] *= scale.reshape(-1, 1)
 
-        self._x += self.eta * self._delta_x
+        self._x += self._step_size * self._delta_x
 
-        if self.autoadapt:
+        if self.schedule == "autoadapt":
             self._auto_adaptation(sqrt_velocity)
 
         if self.velocity_limit:
@@ -363,11 +372,11 @@ class FVHD(BaseEstimator, TransformerMixin):
         v_max = self._curr_max_velo.mean()
 
         if self._in_late_phase() or v_max > 10 * v_rms:
-            self.eta /= 1.01
+            self._step_size /= 1.01
         elif v_max < 10 * v_rms:
-            self.eta *= 1.01
+            self._step_size *= 1.01
 
-        self.eta = min(max(self.eta, self._min_eta), self._max_eta)
+        self._step_size = min(max(self._step_size, self._min_eta), self._max_eta)
 
     def _in_late_phase(self) -> bool:
         if not self.mutual_neighbors_epochs:

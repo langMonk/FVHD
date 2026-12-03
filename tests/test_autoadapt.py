@@ -9,7 +9,10 @@ N = 200
 
 
 def model_with_velocities(velocities, eta=0.2, epoch=0, late_epochs=None):
-    model = FVHD(epochs=100, eta=eta, verbose=False, mutual_neighbors_epochs=late_epochs)
+    model = FVHD(
+        epochs=100, verbose=False, mutual_neighbors_epochs=late_epochs, schedule="autoadapt"
+    )
+    model._step_size = eta
     model._delta_x = velocities
     model._curr_max_velo = torch.full((model._buffer_len,), float(velocities.norm(dim=-1).max()))
     model._current_epoch = epoch
@@ -19,7 +22,7 @@ def model_with_velocities(velocities, eta=0.2, epoch=0, late_epochs=None):
 def adapt(model, steps=1):
     for _ in range(steps):
         model._auto_adaptation(model._delta_x.norm(dim=-1))
-    return model.eta
+    return model._step_size
 
 
 def balanced_velocities():
@@ -64,12 +67,14 @@ def test_eta_rises_and_falls_during_a_fit(monkeypatch):
 
     def traced(self, sqrt_velocity):
         adaptation(self, sqrt_velocity)
-        trace.append(self.eta)
+        trace.append(self._step_size)
 
     monkeypatch.setattr(FVHD, "_auto_adaptation", traced)
     torch.manual_seed(0)
     X, _ = make_blobs(2000, n_features=20, centers=5, random_state=0)
-    FVHD(nn=5, epochs=600, verbose=False, mutual_neighbors_epochs=None).fit_transform(X)
+    FVHD(
+        nn=5, epochs=600, verbose=False, mutual_neighbors_epochs=None, schedule="autoadapt"
+    ).fit_transform(X)
 
     changes = np.sign(np.diff(trace))
     assert (changes > 0).any() and (changes < 0).any()
