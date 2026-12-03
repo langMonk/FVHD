@@ -93,7 +93,7 @@ embeddings = fvhd.fit_transform(X)
 - `device`: Computation device ("cpu", "cuda", "mps")
 - `autoadapt`: Deprecated; `True` selects `schedule="autoadapt"` and `False` selects `schedule="constant"`
 - `velocity_limit`: Enable velocity limiting for stability
-- `mutual_neighbors_epochs`: Length of the late phase, in epochs (default: 300; `None` turns it off)
+- `mutual_neighbors_epochs`: Length of the late phase, in epochs (default: 300; `None` turns it off). Ignored with an `optimizer`
 - `mutual_helper_factor`: Size of the late-phase helper graph, in multiples of `nn` (default: 4)
 
 `FVHD` follows scikit-learn's estimator conventions: the constructor only stores parameters, and `fit` checks them. It has no `transform`, like scikit-learn's `MDS`, so it can only be the last step of a pipeline.
@@ -101,6 +101,18 @@ embeddings = fvhd.fit_transform(X)
 To keep the settings in one object, pass `FVHD(config=FVHDConfig(...))`. Keyword arguments cannot be combined with `config`.
 
 The same `random_state` gives the same embedding on the CPU. On a GPU the starting point is the same too, but the result can differ slightly between runs.
+
+### Using a PyTorch optimizer
+
+With `optimizer=torch.optim.Adam` (or any other class) the same stress is minimised by autograd:
+
+```
+stress = sum over neighbour pairs of d² + c * sum over random pairs of (1 - d)²
+```
+
+The optimizer gets `stress / (2 * nn)`, so a plain SGD step moves each point by `lr * force / nn`, whatever the number of points. Start with `lr=0.1` for SGD and Adam. SGD at `lr=1` diverged on every benchmark dataset, and `fit` raises an error when that happens.
+
+The late phase, `schedule` and `rn_resample_every` apply only without an optimizer, and that is the mode to prefer. It gave clearly better class purity than Adam or SGD on MNIST and EMNIST, and higher `AUC R_NX` on every benchmark dataset except the small digits set.
 
 ### Initialisation
 
