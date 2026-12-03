@@ -5,11 +5,12 @@ Measures the embedding quality and speed of FVHD and of reference methods, over 
 ## Reproduce the baseline
 
 ```bash
-uv run python -m benchmarks run --datasets mnist emnist grid torus digits --methods fvhd pca \
-  --out benchmarks/results/f01872e.json
+uv run python -m benchmarks run --datasets mnist emnist grid torus digits \
+  --methods fvhd "fvhd:rn_targets=unit" "fvhd:kernel=cauchy" "fvhd:mutual_neighbors_epochs=None" pca \
+  --out benchmarks/results/1764c44.json
 ```
 
-This runs FVHD with its defaults and PCA on MNIST, EMNIST, a 2D grid, a torus and scikit-learn's digits, with 5 seeds each, and writes a `.json` and a `.md` file. It takes about 2.5 minutes on Apple silicon. Add `--download` the first time to fetch the image datasets, or point `--data-root` at a folder that already has them.
+This runs FVHD with its defaults, with the earlier unit targets, with the Cauchy kernel and without the late phase, plus PCA, on MNIST, EMNIST, a 2D grid, a torus and scikit-learn's digits, with 5 seeds each, and writes a `.json` and a `.md` file. It takes about 3 minutes on Apple silicon. Add `--download` the first time to fetch the image datasets, or point `--data-root` at a folder that already has them.
 
 ## Reproduce the v0.2.0 baseline
 
@@ -28,7 +29,7 @@ This takes about 4 minutes on Apple silicon.
 ```bash
 uv run python -m benchmarks run --datasets mnist emnist grid torus digits --methods fvhd pca \
   --out benchmark-results/my-change.json
-uv run python -m benchmarks report benchmarks/results/f01872e.json benchmark-results/my-change.json
+uv run python -m benchmarks report benchmarks/results/1764c44.json benchmark-results/my-change.json
 ```
 
 Use the same device for both, and look at the spread: differences smaller than about one standard deviation are noise. Quality does not need a fast machine, but timings are only comparable on the same one.
@@ -81,11 +82,14 @@ Distance ties are broken by point index, as in the co-ranking matrix. Datasets a
 
 ## Committed results
 
-- [`results/f01872e.md`](results/f01872e.md): the baseline, FVHD with the defaults of commit `f01872e`, plus PCA
+- [`results/1764c44.md`](results/1764c44.md): the baseline, FVHD with the defaults of commit `1764c44`, with `rn_targets="unit"` (the earlier defaults), with `kernel="cauchy"` and without the late phase, plus PCA
+- [`results/f01872e.md`](results/f01872e.md): the previous baseline, FVHD with the defaults of commit `f01872e`, plus PCA
 - [`results/v0.2.0.md`](results/v0.2.0.md): FVHD 0.2.0 without the late phase, with 100 late epochs (as in `main.py`) and with the defaults, plus PCA
 - [`results/references.md`](results/references.md): UMAP, openTSNE, PaCMAP, TriMap
 
-Compared with the defaults of v0.2.0, every FVHD score on MNIST, EMNIST, the grid and the torus is higher except EMNIST `spearman` (0.217 ± 0.027 → 0.212), and the seeds vary much less. `cf10` rises from 0.872 to 0.966 on MNIST and from 0.510 to 0.672 on EMNIST, and `AUC R_NX` from 0.409 to 0.694 on the grid and from 0.248 to 0.608 on the torus. Against v0.2.0 without the late phase, EMNIST keeps less global structure: `triplet` 0.601 → 0.590 and `spearman` 0.282 → 0.212. The neighbour graph of 60,000 points takes 1.1 s instead of 8.4 s, but the embedding takes longer on the images (3.8 → 4.0 and 4.1 s) and the torus (3.2 → 3.4 s). The v0.2.0 run has no digits.
+At `f01872e`, compared with the defaults of v0.2.0, every FVHD score on MNIST, EMNIST, the grid and the torus is higher except EMNIST `spearman` (0.217 ± 0.027 → 0.212), and the seeds vary much less. `cf10` rises from 0.872 to 0.966 on MNIST and from 0.510 to 0.672 on EMNIST, and `AUC R_NX` from 0.409 to 0.694 on the grid and from 0.248 to 0.608 on the torus. Against v0.2.0 without the late phase, EMNIST keeps less global structure: `triplet` 0.601 → 0.590 and `spearman` 0.282 → 0.212. The neighbour graph of 60,000 points takes 1.1 s instead of 8.4 s, but the embedding takes longer on the images (3.8 → 4.0 and 4.1 s) and the torus (3.2 → 3.4 s). The v0.2.0 run has no digits.
+
+At `1764c44`, the random pairs are pulled to their scaled distance in `X` instead of 1, and `c` is 2 instead of 0.1. Compared with `f01872e`, triplet accuracy rises on every dataset: from 0.611 to 0.632 on MNIST, from 0.590 to 0.617 on EMNIST, from 0.672 to 0.696 on the digits, from 0.939 to 0.976 on the grid and from 0.947 to 0.961 on the torus. `AUC R_NX` rises on all five, most on the grid (0.694 → 0.786) and the digits (0.336 → 0.375). `cf10` stays within 0.002, and `cf100` falls by 0.002 on MNIST and 0.007 on the digits. The embedding of MNIST takes 1.5 s instead of the 4.0 s of the `f01872e` run, which predates the velocity cap without a host sync; on the same machine, `main` before this change took 2.3 s. On the CPU of the same machine, MNIST takes 6.4 s instead of 7.3 s, or 6.1 s with `rn_targets="unit"`. The `fvhd:rn_targets=unit` rows reproduce the `f01872e` scores within the seed spread.
 
 ## Not covered yet
 

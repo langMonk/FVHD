@@ -64,7 +64,6 @@ if __name__ == "__main__":
         n_components=2,
         nn=8,
         rn=2,
-        c=0.1,
         eta=0.2,
         schedule="linear",
         optimizer=None,
