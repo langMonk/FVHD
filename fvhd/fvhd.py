@@ -1,3 +1,4 @@
+import warnings
 from typing import Any
 
 import numpy as np
@@ -7,10 +8,18 @@ from sklearn.neighbors import NearestNeighbors
 from torch import Tensor
 from torch.optim import Optimizer
 
-from knn import drop_self, keep_mutual, usable_neighbors
+from knn import (
+    drop_self,
+    keep_mutual,
+    largest_component_share,
+    smallest_connected_k,
+    usable_neighbors,
+)
 
 from .config import FVHDConfig, Schedule
 from .schedules import STEP_FACTORS
+
+MIN_COMPONENT_SHARE = 0.9
 
 
 class FVHD(BaseEstimator, TransformerMixin):
@@ -23,9 +32,9 @@ class FVHD(BaseEstimator, TransformerMixin):
     def __init__(
         self,
         n_components: int = 2,
-        nn: int = 5,
+        nn: int = 8,
         rn: int = 2,
-        c: float = 0.2,
+        c: float = 0.1,
         optimizer: type[Optimizer] | None = None,
         optimizer_kwargs: dict[str, Any] | None = None,
         epochs: int = 2000,
@@ -209,9 +218,23 @@ class FVHD(BaseEstimator, TransformerMixin):
         neighbors = self._nearest_neighbors(X, k) if nn_idx is None else drop_self(nn_idx, k)
 
         nn_idx = neighbors[:, : self.nn]
+        self._warn_if_disconnected(neighbors)
         if needs_helper:
             mutual_idx = keep_mutual(nn_idx, neighbors)
         return nn_idx, mutual_idx
+
+    def _warn_if_disconnected(self, neighbors: np.ndarray) -> None:
+        share = largest_component_share(neighbors[:, : self.nn])
+        if share >= MIN_COMPONENT_SHARE:
+            return
+        connected_k = smallest_connected_k(neighbors, MIN_COMPONENT_SHARE)
+        hint = f"nn={connected_k} connects at least" if connected_k else "a larger nn may connect"
+        warnings.warn(
+            f"With nn={self.nn}, the largest connected part of the neighbor graph holds only "
+            f"{share:.1%} of the points, and separate parts are placed arbitrarily; "
+            f"{hint} {MIN_COMPONENT_SHARE:.0%}",
+            stacklevel=2,
+        )
 
     def _nearest_neighbors(self, X: np.ndarray, k: int) -> np.ndarray:
         search = NearestNeighbors(n_neighbors=k, metric=self.metric, n_jobs=self.n_jobs)
