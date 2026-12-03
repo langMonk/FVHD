@@ -415,10 +415,8 @@ class FVHD(BaseEstimator):
         sqrt_velocity = torch.sqrt(squared_velocity)
 
         if self.velocity_limit:
-            mask = squared_velocity > self._max_velocity**2
-            if mask.any():
-                scale = self._max_velocity / (sqrt_velocity[mask] + 1e-8)
-                self._delta_x[mask] *= scale.reshape(-1, 1)
+            scale = self._max_velocity / (sqrt_velocity + 1e-8)
+            self._delta_x *= scale.clamp(max=1.0)[..., None]
 
         self._x += self._step_size * self._delta_x
 
