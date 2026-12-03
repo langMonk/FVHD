@@ -6,7 +6,7 @@ from scipy.stats import spearmanr
 
 from fvhd import FVHD
 from fvhd.config import FVHDConfig
-from fvhd.sampling import PartnerPool, original_distances, scaled_targets
+from fvhd.sampling import PartnerSampler, original_distances, random_partners, scaled_targets
 
 X = np.random.default_rng(0).normal(size=(200, 5)).astype(np.float32)
 SCIPY_NAMES = {"l2": "euclidean", "manhattan": "cityblock", "l1": "cityblock"}
@@ -47,37 +47,50 @@ def test_targets_have_a_mean_of_one():
     torch.testing.assert_close(scaled_targets(torch.zeros(4)), torch.ones(4))
 
 
-def test_pool_draws_distinct_columns_with_their_targets():
-    pool = PartnerPool(torch.tensor(X), "euclidean", 8, generator=torch.Generator().manual_seed(0))
-    expected = scaled_targets(original_distances(torch.tensor(X), pool.partners, "euclidean"))
+def test_pool_draws_distinct_rows_with_their_targets():
+    generator = torch.Generator().manual_seed(0)
+    partners = random_partners(len(X), 8, generator=generator)
+    targets = torch.rand(partners.shape, generator=generator)
+    sampler = PartnerSampler(partners, targets, 3, every=1, generator=generator)
 
-    for _ in range(300):
-        partners, targets = pool.draw(3)
-        columns = [(pool.partners == partners[:, [k]]).all(dim=0).nonzero() for k in range(3)]
-        assert all(len(found) >= 1 for found in columns)
-        torch.testing.assert_close(targets, expected[:, [int(c[0]) for c in columns]])
-        assert len({int(c[0]) for c in columns}) == 3 or pool.partners.unique().numel() < 8
-    assert (pool.partners != torch.arange(len(X))[:, None]).all()
+    for epoch in range(1, 300):
+        sampler.draw(epoch)
+        drawn, drawn_targets = sampler.current()
+        assert len(set(sampler.rows.tolist())) == 3
+        torch.testing.assert_close(drawn, partners[sampler.rows])
+        torch.testing.assert_close(drawn_targets, targets[sampler.rows])
+    assert (partners != torch.arange(len(X))).all()
 
 
-def test_given_partners_get_their_scaled_distances():
+def fitted_engine(monkeypatch, model, **fit_params):
+    captured = []
+    run = FVHD._force_directed_method
+
+    def traced(self, engine):
+        captured.append(engine)
+        return run(self, engine)
+
+    monkeypatch.setattr(FVHD, "_force_directed_method", traced)
+    model.fit(X, **fit_params)
+    return captured[0]
+
+
+def test_given_partners_get_their_scaled_distances(monkeypatch):
     rn_idx = np.random.default_rng(1).integers(0, len(X), (len(X), 2))
     model = FVHD(epochs=3, verbose=False, random_state=0)
-    model.fit(X, rn_idx=rn_idx)
+    engine = fitted_engine(monkeypatch, model, rn_idx=rn_idx)
 
     rows = np.arange(len(X))[:, None]
     distances = np.linalg.norm(X[rows] - X[rn_idx], axis=-1)
-    np.testing.assert_allclose(
-        np.asarray(model._rn_targets)[..., 0], distances / distances.mean(), rtol=1e-5
-    )
+    targets = engine.sampler.current()[1].T.numpy()
+    np.testing.assert_allclose(targets, distances / distances.mean(), rtol=1e-5)
 
 
 @pytest.mark.parametrize("options", [{"rn_targets": "unit"}, {"kernel": "cauchy"}])
-def test_unit_targets_and_the_cauchy_kernel_need_no_distances(options):
+def test_unit_targets_and_the_cauchy_kernel_need_no_distances(monkeypatch, options):
     model = FVHD(epochs=3, verbose=False, random_state=0, **options)
-    model.fit(X)
-
-    assert model._rn_targets == 1.0 and model._pool is None
+    sampler = fitted_engine(monkeypatch, model).sampler
+    assert sampler.fresh and (sampler.targets == 1).all()
 
 
 def test_graded_targets_keep_more_global_structure():

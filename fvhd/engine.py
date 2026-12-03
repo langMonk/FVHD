@@ -1,0 +1,237 @@
+import sys
+import warnings
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+import torch
+from torch import Tensor
+
+from .sampling import PartnerSampler
+from .stress import Kernel, stress
+
+EPS = 1e-8
+SPEED_HISTORY = 10
+MIN_ETA = 0.01
+MAX_ETA = 0.5
+ETA_CHANGE = 1.01
+RECOMPILE_LIMIT = 64
+COMPILE_AFTER = 3e8
+COMPILE_AFTER_LOADED = 1e8
+
+
+@dataclass(frozen=True)
+class Motion:
+    momentum: float = 0.9
+    gain: float = 0.3
+    max_speed: float | None = 1.0
+    damping: float = 0.95
+
+
+@dataclass
+class DeviceGraph:
+    neighbors: Tensor
+    late_neighbors: Tensor | None = None
+    weights: Tensor | None = None
+
+
+def pair_differences(x: Tensor, index: Tensor) -> Tensor:
+    return x - x.index_select(0, index.reshape(-1)).view(*index.shape, x.shape[-1])
+
+
+def pair_distances(x: Tensor, index: Tensor) -> Tensor:
+    return torch.linalg.vector_norm(pair_differences(x, index) + EPS, dim=-1)
+
+
+def pull(near: Tensor, weights: Tensor | None, kernel: Kernel, late: bool) -> Tensor:
+    if late:
+        strength = 1 / near
+    elif kernel == "cauchy":
+        strength = 2 / (2 + near.square())
+    else:
+        strength = torch.ones_like(near)
+    return strength if weights is None else weights * strength
+
+
+def push(far: Tensor, targets: Tensor, c: Tensor, kernel: Kernel) -> Tensor:
+    if kernel == "cauchy":
+        squared = far.square()
+        return -2 * c / ((1 + squared) * (2 + squared))
+    return c * (far - targets) / far
+
+
+def add_reactions(total: Tensor, pairs: Tensor, index: Tensor, per_column: bool) -> Tensor:
+    if per_column:
+        rows = index[..., None].expand_as(pairs)
+        return total + torch.zeros_like(pairs).scatter_add_(1, rows, pairs).sum(0)
+    return total.index_add_(0, index.reshape(-1), pairs.reshape(-1, pairs.shape[-1]))
+
+
+def pair_forces(x: Tensor, index: Tensor, strength: Callable[[Tensor], Tensor]) -> Tensor:
+    diffs = pair_differences(x, index)
+    distances = torch.linalg.vector_norm(diffs, dim=-1) + EPS
+    return diffs * strength(distances)[..., None]
+
+
+def adapt(eta: Tensor, speeds: Tensor, speed: Tensor, velocity: Tensor, late: bool):
+    speeds = torch.cat([speeds[1:], speed.max().reshape(1)])
+    typical = speeds.mean()
+    spread = 10 * velocity.square().sum(-1).mean().sqrt()
+    if late:
+        factor = torch.full_like(eta, 1 / ETA_CHANGE)
+    else:
+        rising = torch.where(typical < spread, ETA_CHANGE, 1.0)
+        factor = torch.where(typical > spread, 1 / ETA_CHANGE, rising)
+    return (eta * factor).clamp(MIN_ETA, MAX_ETA), speeds
+
+
+def force_step(
+    x: Tensor,
+    velocity: Tensor,
+    eta: Tensor,
+    speeds: Tensor,
+    neighbors: Tensor,
+    pool: Tensor,
+    pool_targets: Tensor,
+    rows: Tensor,
+    weights: Tensor | None,
+    params: Tensor,
+    kernel: Kernel,
+    late: bool,
+    limit: bool,
+    autoadapt: bool,
+    per_column: bool,
+) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+    momentum, gain, c, max_speed, damping = params.unbind()
+    partners, targets = pool.index_select(0, rows), pool_targets.index_select(0, rows)
+    near = pair_forces(x, neighbors, lambda d: pull(d, weights, kernel, late))
+    far = pair_forces(x, partners, lambda d: push(d, targets, c, kernel))
+    reaction = add_reactions(torch.zeros_like(x), near, neighbors, per_column)
+    reaction = add_reactions(reaction, far, partners, per_column)
+    net = near.sum(0) + far.sum(0) - reaction
+
+    velocity = momentum * velocity - gain * net
+    speed = torch.linalg.vector_norm(velocity, dim=-1, keepdim=True)
+    if limit:
+        velocity = velocity * (max_speed / (speed + EPS)).clamp(max=1.0)
+    x = x + eta * velocity
+    if autoadapt:
+        eta, speeds = adapt(eta, speeds, speed, velocity, late)
+    if limit:
+        velocity = velocity * damping
+    return x, velocity, eta, speeds
+
+
+def worth_compiling(device: torch.device, point_epochs: float) -> bool:
+    if device.type != "mps":
+        return False
+    loaded = "torch._dynamo" in sys.modules
+    return point_epochs >= (COMPILE_AFTER_LOADED if loaded else COMPILE_AFTER)
+
+
+class Backend:
+    def __init__(self, device: str, compile: bool | None = None, point_epochs: float = 0) -> None:
+        self.device = torch.device(device)
+        self.per_column = self.device.type == "cpu"
+        self.index_dtype = torch.int64 if self.per_column else torch.int32
+        if compile is None:
+            compile = worth_compiling(self.device, point_epochs)
+        self.compiled = compile
+        self._step: Callable = torch.compile(force_step) if compile else force_step
+
+    def step(
+        self, *args: Any, may_compile: bool = False, **options: Any
+    ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+        options["per_column"] = self.per_column
+        if self._step is force_step:
+            return force_step(*args, **options)
+        try:
+            if not may_compile:
+                return self._step(*args, **options)
+            with torch._dynamo.config.patch(recompile_limit=RECOMPILE_LIMIT):
+                return self._step(*args, **options)
+        except Exception as error:
+            warnings.warn(
+                f"torch.compile failed on {self.device.type}, running without it: {error}",
+                stacklevel=3,
+            )
+            self._step = force_step
+            return force_step(*args, **options)
+
+    def sync(self) -> None:
+        if self.device.type == "cuda":
+            torch.cuda.synchronize(self.device)
+        elif self.device.type == "mps":
+            torch.mps.synchronize()
+
+
+class Engine:
+    def __init__(
+        self,
+        backend: Backend,
+        positions: Tensor,
+        graph: DeviceGraph,
+        sampler: PartnerSampler,
+        c: float,
+        kernel: Kernel,
+        motion: Motion,
+        step_sizes: Callable[[int], float] | None,
+        eta: float,
+        late_start: int | None,
+    ) -> None:
+        self.backend = backend
+        self.x = positions
+        self.velocity = torch.zeros_like(positions)
+        self.graph = graph
+        self.sampler = sampler
+        self.c = c
+        self.kernel = kernel
+        self.limit = motion.max_speed is not None
+        self.step_sizes = step_sizes
+        self.late_start = late_start
+        self.eta = torch.tensor(eta, device=positions.device)
+        self.speeds = torch.zeros(SPEED_HISTORY, device=positions.device)
+        values = [motion.momentum, motion.gain, c, motion.max_speed or 0.0, motion.damping]
+        self.params = torch.tensor(values, device=positions.device)
+
+    def in_late_phase(self, epoch: int) -> bool:
+        return self.late_start is not None and epoch >= self.late_start
+
+    def step(self, epoch: int) -> None:
+        late = self.in_late_phase(epoch)
+        neighbors = self._neighbors(late)
+        self.sampler.draw(epoch)
+        eta = self.eta if self.step_sizes is None else torch.tensor(self.step_sizes(epoch))
+        self.x, self.velocity, eta, self.speeds = self.backend.step(
+            self.x,
+            self.velocity,
+            eta,
+            self.speeds,
+            neighbors,
+            self.sampler.pool,
+            self.sampler.targets,
+            self.sampler.rows,
+            self.graph.weights,
+            self.params,
+            kernel=self.kernel,
+            late=late,
+            limit=self.limit,
+            autoadapt=self.step_sizes is None,
+            may_compile=epoch in (0, self.late_start),
+        )
+        if self.step_sizes is None:
+            self.eta = eta
+
+    def stress(self, epoch: int) -> Tensor:
+        late = self.in_late_phase(epoch)
+        partners, targets = self.sampler.current()
+        near = pair_distances(self.x, self._neighbors(late))
+        far = pair_distances(self.x, partners)
+        return stress(near, far, self.c, late, self.graph.weights, self.kernel, targets) / len(
+            self.x
+        )
+
+    def _neighbors(self, late: bool) -> Tensor:
+        if late and self.graph.late_neighbors is not None:
+            return self.graph.late_neighbors
+        return self.graph.neighbors
