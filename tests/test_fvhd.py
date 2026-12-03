@@ -1,22 +1,9 @@
-import ssl
-
 import pytest
 import torch
-from torchvision import datasets
+from sklearn.datasets import load_digits
+from sklearn.decomposition import PCA
 
 from fvhd import FVHD
-
-
-def setup_ssl():
-    try:
-        unverified = ssl._create_unverified_context
-    except AttributeError:
-        pass
-    else:
-        ssl._create_default_https_context = unverified  # ty: ignore[invalid-assignment]
-
-
-setup_ssl()
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda", "mps"])
@@ -64,7 +51,7 @@ def test_basic_fvhd(device, optimizer):
 @pytest.mark.parametrize("n_samples", [100, 500])
 @pytest.mark.parametrize("nn_count", [2, 5])
 @pytest.mark.parametrize("rn_count", [1, 2])
-def test_mnist_fvhd(device, optimizer, n_samples, nn_count, rn_count):
+def test_digits_fvhd(device, optimizer, n_samples, nn_count, rn_count):
     if not torch.cuda.is_available() and device == "cuda":
         pytest.skip("CUDA not available")
     if not torch.backends.mps.is_available() and device == "mps":
@@ -72,13 +59,8 @@ def test_mnist_fvhd(device, optimizer, n_samples, nn_count, rn_count):
 
     torch.manual_seed(42)
 
-    dataset = datasets.MNIST("mnist", train=True, download=True)
-    X = dataset.data[:n_samples].reshape(n_samples, -1) / 255.0
-
-    from sklearn.decomposition import PCA
-
-    pca = PCA(n_components=50)
-    X = torch.tensor(pca.fit_transform(X), dtype=torch.float32)
+    digits = load_digits().data[:n_samples] / 16.0
+    X = torch.tensor(PCA(n_components=50).fit_transform(digits), dtype=torch.float32)
 
     distances = torch.cdist(X, X)
     _, nn = torch.topk(distances, nn_count + 1, dim=-1, largest=False)

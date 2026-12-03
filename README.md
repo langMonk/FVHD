@@ -12,7 +12,7 @@ FVHD is a Python library for efficient visualization of high-dimensional data us
 
 ## Installation
 
-FVHD requires Python 3.12+. We recommend using [uv](https://docs.astral.sh/uv/) for dependency management:
+FVHD requires Python 3.11+. We recommend using [uv](https://docs.astral.sh/uv/) for dependency management:
 
 1.  **Install uv** (if missing):
     ```bash
@@ -35,7 +35,7 @@ FVHD requires Python 3.12+. We recommend using [uv](https://docs.astral.sh/uv/) 
 import torch
 import pandas as pd
 from fvhd import FVHD
-from knn import Graph, NeighborConfig, NeighborGenerator
+from fvhd.knn import Graph, NeighborConfig, NeighborGenerator
 
 X = torch.rand(1000, 784)
 df = pd.DataFrame(X.numpy())
@@ -50,7 +50,7 @@ fvhd = FVHD(
     rn=2,
     epochs=2000,
     device="cuda" if torch.cuda.is_available() else "cpu",
-    velocity_limit=True
+    velocity_limit=True,
 )
 
 embeddings = fvhd.fit_transform(X, graph=graph_knn)
@@ -67,13 +67,7 @@ In the late phase, kept neighbours attract with a force of constant size, whatev
 ```python
 from fvhd import FVHD
 
-fvhd = FVHD(
-    n_components=2,
-    nn=8,
-    rn=2,
-    epochs=2000,
-    device="cuda"
-)
+fvhd = FVHD(n_components=2, nn=8, rn=2, epochs=2000, device="cuda")
 
 embeddings = fvhd.fit_transform(X)
 ```
@@ -133,6 +127,13 @@ Fitting warns if the largest connected part of the neighbour graph holds less th
 ## Benchmarks
 
 Quality and speed benchmarks, with committed baseline results, are described in [benchmarks/README.md](benchmarks/README.md).
+
+## References
+
+The method is described in:
+
+- B. Minch, M. Nowak, R. Wcisło, W. Dzwinel, *GPU-embedding of kNN-graph representing large and high-dimensional data*, ICCS 2020.
+- B. Minch, R. Łazarz, W. Dzwinel, *What will happen when we radically simplify t-SNE and UMAP visualization algorithms? Is it worth doing so?*, ICCS 2023.
 
 ## Citation
 

@@ -10,7 +10,7 @@ def largest_component_share(indexes: NDArray) -> float:
     edges = np.ones(n_points * k, dtype=bool)
     graph = coo_array((edges, (points, indexes.ravel())), shape=(n_points, n_points))
     _, component = connected_components(graph, directed=False)
-    return float(np.bincount(component).max() / n_points)
+    return float(np.max(np.bincount(component)) / n_points)
 
 
 def smallest_connected_k(indexes: NDArray, coverage: float) -> int | None:

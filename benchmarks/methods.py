@@ -52,7 +52,7 @@ def parse(spec: str) -> Method:
 
 
 def _content_hash(X: NDArray) -> bytes:
-    return hashlib.blake2b(np.ascontiguousarray(X)).digest()
+    return hashlib.blake2b(np.ascontiguousarray(X).data).digest()
 
 
 class FVHDRunner:
