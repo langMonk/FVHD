@@ -20,6 +20,7 @@ from knn import (
 
 from .config import FVHDConfig, Schedule
 from .initialization import Init, initial_positions
+from .sampling import device_generator, random_partners
 from .schedules import STEP_FACTORS
 
 MIN_COMPONENT_SHARE = 0.9
@@ -60,6 +61,8 @@ class FVHD(BaseEstimator):
     _current_epoch = 0
     _step_size: float
     _schedule: Schedule
+    _resample_every = 0
+    _resample_generator: torch.Generator | None = None
 
     def __init__(
         self,
@@ -83,6 +86,7 @@ class FVHD(BaseEstimator):
         schedule: Schedule = "linear",
         init: Init | np.ndarray = "pca",
         random_state: int | np.random.RandomState | None = None,
+        rn_resample_every: int = 1,
     ) -> None:
         """
         Initialize FVHD.
@@ -108,6 +112,8 @@ class FVHD(BaseEstimator):
             schedule (str): Step size over time: 'linear', 'cosine', 'constant' or 'autoadapt'.
             init (str | np.ndarray): 'pca', 'random' or an array of shape (N, n_components).
             random_state (int | RandomState | None): Seed; None follows the global torch seed.
+            rn_resample_every (int): Epochs between new random neighbors; 0 keeps them fixed.
+                Ignored with an optimizer, which always keeps them fixed.
         """
         self.n_components = n_components
         self.nn = nn
@@ -122,6 +128,7 @@ class FVHD(BaseEstimator):
         self.schedule = schedule
         self.init = init
         self.random_state = random_state
+        self.rn_resample_every = rn_resample_every
         self.velocity_limit = velocity_limit
         self.verbose = verbose
         self.mutual_neighbors_epochs = mutual_neighbors_epochs
@@ -203,16 +210,18 @@ class FVHD(BaseEstimator):
 
         if rn_idx is not None:
             rn_tensor = torch.tensor(rn_idx[:, : self.rn].astype(np.int32)).to(self.device)
+            self._resample_every = 0
         else:
-            rn_shape = (self._n_samples, self.rn)
-            rn_tensor = torch.randint(self._n_samples, rn_shape, generator=generator)
+            rn_tensor = random_partners(self._n_samples, self.rn, generator=generator)
             rn_tensor = rn_tensor.to(self.device)
+            self._resample_every = 0 if self.optimizer else self.rn_resample_every
 
         nn_tensor_flat = nn_tensor.reshape(-1)
         rn_tensor_flat = rn_tensor.reshape(-1)
 
         positions = initial_positions(X_np, self.init, self.n_components, self.device, generator)
         self._x = positions[:, None]
+        self._resample_generator = device_generator(generator, self.device)
         self._delta_x = torch.zeros_like(self._x)
 
         if self.optimizer is None:
@@ -264,6 +273,13 @@ class FVHD(BaseEstimator):
     def _nearest_neighbors(self, X: np.ndarray, k: int) -> np.ndarray:
         search = NearestNeighbors(n_neighbors=k, metric=self.metric, n_jobs=self.n_jobs)
         return search.fit(X).kneighbors(return_distance=False)
+
+    def _resample(self, epoch: int, RN: Tensor) -> Tensor:
+        if not self._resample_every or epoch == 0 or epoch % self._resample_every:
+            return RN
+        return random_partners(
+            self._n_samples, self.rn, self.device, self._resample_generator
+        ).reshape(-1)
 
     def _optimizer_method(self, N, NN, RN):
         """Optimization using PyTorch optimizers."""
@@ -335,11 +351,6 @@ class FVHD(BaseEstimator):
             nn_new.expand(-1, -1, self.n_components).reshape(-1, self.n_components).to(torch.long)
         )
 
-        rn_new = RN.reshape(X_tensor.shape[0], self.rn, 1)
-        rn_new = (
-            rn_new.expand(-1, -1, self.n_components).reshape(-1, self.n_components).to(torch.long)
-        )
-
         assert self._x is not None, "self._x must be initialized"
 
         self._curr_max_velo = torch.zeros(self._buffer_len, device=self.device)
@@ -350,6 +361,9 @@ class FVHD(BaseEstimator):
             self._current_epoch = i
             if self._schedule != "autoadapt":
                 self._step_size = self.eta * STEP_FACTORS[self._schedule](i / self.epochs)
+
+            RN = self._resample(i, RN)
+            rn_new = RN.to(torch.long)[:, None].expand(-1, self.n_components)
 
             current_NN = NN
             current_NN_new = nn_new

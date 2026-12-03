@@ -17,6 +17,9 @@ class FVHDConfig(BaseModel):
     n_components: int = Field(default=2, description="Number of dimensions for the embedding.")
     nn: int = Field(default=8, description="Number of nearest neighbors.")
     rn: int = Field(default=2, description="Number of random neighbors.")
+    rn_resample_every: int = Field(
+        default=1, ge=0, description="Epochs between new random neighbors, 0 keeps them fixed."
+    )
     c: float = Field(default=0.1, description="Attraction/Repulsion balance coefficient.")
     epochs: int = Field(default=2000, description="Number of optimization epochs.")
     eta: float = Field(default=0.2, description="Initial learning rate / Step size.")
