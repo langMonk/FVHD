@@ -40,6 +40,11 @@ class FVHDConfig(BaseModel):
     mutual_helper_factor: int = Field(
         default=4, description="Helper graph size for the mutual filter, in multiples of nn."
     )
+    shared_neighbors: int | None = Field(
+        default=None,
+        ge=1,
+        description="Weight each neighbor edge by the overlap of this many nearest neighbors.",
+    )
     metric: str = Field(default="euclidean", description="Distance metric for KNN.")
     n_jobs: int = Field(default=-1, description="Number of parallel jobs for KNN.")
 
@@ -62,4 +67,10 @@ class FVHDConfig(BaseModel):
                 FutureWarning,
                 stacklevel=2,
             )
+        return self
+
+    @model_validator(mode="after")
+    def _shared_neighbors_cover_the_edges(self) -> "FVHDConfig":
+        if self.shared_neighbors is not None and self.shared_neighbors < self.nn:
+            raise ValueError(f"shared_neighbors must be at least nn={self.nn}")
         return self
