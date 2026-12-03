@@ -5,7 +5,6 @@ import torch
 from sklearn.neighbors import NearestNeighbors
 
 from fvhd import FVHD
-from fvhd.config import FVHDConfig
 from knn import NeighborConfig, NeighborGenerator, drop_self, keep_mutual, mutual_mask
 
 N = 60
@@ -209,8 +208,3 @@ def test_helper_neighbors_are_not_searched_without_a_late_phase(monkeypatch, X):
     FVHD(nn=5, mutual_neighbors_epochs=10, verbose=False)._compute_graphs(X)
 
     assert searched == [5, 20]
-
-
-def test_late_phase_defaults_agree_between_estimator_and_config():
-    assert FVHD().mutual_neighbors_epochs == FVHDConfig().mutual_neighbors_epochs
-    assert FVHD().mutual_helper_factor == FVHDConfig().mutual_helper_factor

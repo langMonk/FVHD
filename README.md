@@ -42,11 +42,11 @@ df = pd.DataFrame(X.numpy())
 
 config = NeighborConfig(metric="euclidean")
 generator = NeighborGenerator(df=df, config=config)
-graph_knn, graph_mutual = generator.run(nn=20)
+graph_knn, graph_mutual = generator.run(nn=32)
 
 fvhd = FVHD(
     n_components=2,
-    nn=5,
+    nn=8,
     rn=2,
     epochs=2000,
     device="cuda" if torch.cuda.is_available() else "cpu",
@@ -60,7 +60,7 @@ Neighbour graphs never include the point itself. If you pass your own `nn_idx` o
 
 The mutual graph has the same shape as the neighbour graph. Where a neighbour is not mutual, the entry is the point's own index, which exerts no force.
 
-In the late phase, kept neighbours attract with a force of constant size, whatever their distance. A neighbour is kept if the point is among its `nn * mutual_helper_factor` nearest neighbours. A graph you pass needs that many columns for the full filter; with fewer, the filter uses the columns it has. With `nn=5` that is 20 columns, as in the example above.
+In the late phase, kept neighbours attract with a force of constant size, whatever their distance. A neighbour is kept if the point is among its `nn * mutual_helper_factor` nearest neighbours. A graph you pass needs that many columns for the full filter; with fewer, the filter uses the columns it has. With the default `nn=8` that is 32 columns, as in the example above.
 
 ## Example with MNIST
 
@@ -69,7 +69,7 @@ from fvhd import FVHD
 
 fvhd = FVHD(
     n_components=2,
-    nn=5,
+    nn=8,
     rn=2,
     epochs=2000,
     device="cuda"
@@ -81,17 +81,23 @@ embeddings = fvhd.fit_transform(X)
 ## Parameters
 
 - `n_components`: Output dimensionality (default: 2)
-- `nn`: Number of nearest neighbors (default: 2)
-- `rn`: Number of random neighbors (default: 1)
+- `nn`: Number of nearest neighbors (default: 8)
+- `rn`: Number of random neighbors (default: 2)
 - `c`: Repulsion strength coefficient (default: 0.1)
 - `eta`: Initial learning rate (default: 0.2)
 - `schedule`: How the learning rate changes: `"linear"` decay to zero (default), `"cosine"`, `"constant"` or `"autoadapt"`
-- `epochs`: Number of optimization epochs (default: 200)
+- `epochs`: Number of optimization epochs (default: 2000)
 - `device`: Computation device ("cpu", "cuda", "mps")
 - `autoadapt`: Deprecated; `True` selects `schedule="autoadapt"` and `False` selects `schedule="constant"`
 - `velocity_limit`: Enable velocity limiting for stability
 - `mutual_neighbors_epochs`: Length of the late phase, in epochs (default: 300; `None` turns it off)
 - `mutual_helper_factor`: Size of the late-phase helper graph, in multiples of `nn` (default: 4)
+
+### Choosing `nn` and `c`
+
+The defaults were picked on MNIST, EMNIST, a 2D grid and a torus. `nn=5, c=0.2` still does slightly better on EMNIST, and it keeps more of the original neighbours on the 1,797 scikit-learn digits.
+
+Fitting warns if the largest connected part of the neighbour graph holds less than 90% of the points. Parts that are not connected are placed arbitrarily relative to each other, so a larger `nn` usually helps. The smallest `nn` that connects the graph is a lower limit, not a good default: on the same data it gave lower class purity for the images and lower `AUC R_NX` for the grid and torus than `nn=8`.
 
 ## Benchmarks
 
