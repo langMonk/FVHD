@@ -42,7 +42,7 @@ df = pd.DataFrame(X.numpy())
 
 config = NeighborConfig(metric="euclidean")
 generator = NeighborGenerator(df=df, config=config)
-graph_knn, graph_mutual = generator.run(nn=5)
+graph_knn, graph_mutual = generator.run(nn=20)
 
 fvhd = FVHD(
     n_components=2,
@@ -59,6 +59,8 @@ embeddings = fvhd.fit_transform(X, graph=graph_knn)
 Neighbour graphs never include the point itself. If you pass your own `nn_idx` or `graph`, self entries are removed, and every point needs at least `nn` other neighbours.
 
 The mutual graph has the same shape as the neighbour graph. Where a neighbour is not mutual, the entry is the point's own index, which exerts no force.
+
+In the late phase, kept neighbours attract with a force of constant size, whatever their distance. A neighbour is kept if the point is among its `nn * mutual_helper_factor` nearest neighbours. A graph you pass needs that many columns for the full filter; with fewer, the filter uses the columns it has. With `nn=5` that is 20 columns, as in the example above.
 
 ## Example with MNIST
 
@@ -88,6 +90,8 @@ embeddings = fvhd.fit_transform(X)
 - `device`: Computation device ("cpu", "cuda", "mps")
 - `autoadapt`: Deprecated; `True` selects `schedule="autoadapt"` and `False` selects `schedule="constant"`
 - `velocity_limit`: Enable velocity limiting for stability
+- `mutual_neighbors_epochs`: Length of the late phase, in epochs (default: 300; `None` turns it off)
+- `mutual_helper_factor`: Size of the late-phase helper graph, in multiples of `nn` (default: 4)
 
 ## Benchmarks
 

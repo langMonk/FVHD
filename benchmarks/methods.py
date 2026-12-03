@@ -63,7 +63,14 @@ class FVHDRunner:
         arguments: dict[str, Any] = {"device": device, "verbose": False, **options}
         model = FVHD(**arguments)
 
-        key = (_content_hash(X), model.nn, model.metric, model.mutual_neighbors_epochs)
+        key = (
+            _content_hash(X),
+            model.nn,
+            model.metric,
+            model.mutual_neighbors_epochs,
+            model.mutual_helper_factor,
+            model.optimizer,
+        )
         if key not in self._graphs:
             start = time.perf_counter()
             nn_idx, mutual_idx = model._compute_graphs(X)

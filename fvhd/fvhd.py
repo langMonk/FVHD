@@ -7,7 +7,7 @@ from sklearn.neighbors import NearestNeighbors
 from torch import Tensor
 from torch.optim import Optimizer
 
-from knn import drop_self, keep_mutual
+from knn import drop_self, keep_mutual, usable_neighbors
 
 from .config import FVHDConfig, Schedule
 from .schedules import STEP_FACTORS
@@ -35,6 +35,7 @@ class FVHD(BaseEstimator, TransformerMixin):
         velocity_limit: bool = True,
         verbose: bool = True,
         mutual_neighbors_epochs: int | None = 300,
+        mutual_helper_factor: int = 4,
         metric: str = "euclidean",
         n_jobs: int = -1,
         config: FVHDConfig | None = None,
@@ -57,6 +58,7 @@ class FVHD(BaseEstimator, TransformerMixin):
             velocity_limit (bool): Enable velocity limiting.
             verbose (bool): Print progress messages.
             mutual_neighbors_epochs (Optional[int])
+            mutual_helper_factor (int): Helper graph size, in multiples of nn.
             metric (str): Distance metric for KNN.
             n_jobs (int): Parallel jobs for KNN search.
             config (Optional[FVHDConfig]): Configuration object.
@@ -79,6 +81,7 @@ class FVHD(BaseEstimator, TransformerMixin):
                 velocity_limit=velocity_limit,
                 verbose=verbose,
                 mutual_neighbors_epochs=mutual_neighbors_epochs,
+                mutual_helper_factor=mutual_helper_factor,
                 metric=metric,
                 n_jobs=n_jobs,
                 schedule=schedule,
@@ -98,6 +101,7 @@ class FVHD(BaseEstimator, TransformerMixin):
         self.velocity_limit = self.config.velocity_limit
         self.verbose = self.config.verbose
         self.mutual_neighbors_epochs = self.config.mutual_neighbors_epochs
+        self.mutual_helper_factor = self.config.mutual_helper_factor
         self.metric = self.config.metric
         self.n_jobs = self.config.n_jobs
 
@@ -196,18 +200,21 @@ class FVHD(BaseEstimator, TransformerMixin):
         nn_idx: np.ndarray | None = None,
         mutual_idx: np.ndarray | None = None,
     ) -> tuple[np.ndarray, np.ndarray | None]:
-        if nn_idx is None:
-            nn_idx = self._nearest_neighbors(X)
-        else:
-            nn_idx = drop_self(nn_idx, self.nn)
-
         has_late_phase = self.optimizer is None and self.mutual_neighbors_epochs
-        if mutual_idx is None and has_late_phase:
-            mutual_idx = keep_mutual(nn_idx)
+        needs_helper = has_late_phase and mutual_idx is None
+        wanted = self.nn * self.mutual_helper_factor if needs_helper else self.nn
+
+        available = len(X) - 1 if nn_idx is None else usable_neighbors(nn_idx)
+        k = max(self.nn, min(wanted, available))
+        neighbors = self._nearest_neighbors(X, k) if nn_idx is None else drop_self(nn_idx, k)
+
+        nn_idx = neighbors[:, : self.nn]
+        if needs_helper:
+            mutual_idx = keep_mutual(nn_idx, neighbors)
         return nn_idx, mutual_idx
 
-    def _nearest_neighbors(self, X: np.ndarray) -> np.ndarray:
-        search = NearestNeighbors(n_neighbors=self.nn, metric=self.metric, n_jobs=self.n_jobs)
+    def _nearest_neighbors(self, X: np.ndarray, k: int) -> np.ndarray:
+        search = NearestNeighbors(n_neighbors=k, metric=self.metric, n_jobs=self.n_jobs)
         return search.fit(X).kneighbors(return_distance=False)
 
     def _optimizer_method(self, N, NN, RN):
