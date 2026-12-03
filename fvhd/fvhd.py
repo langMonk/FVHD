@@ -16,6 +16,7 @@ from .knn import (
     drop_self,
     keep_mutual,
     largest_component_share,
+    shared_neighbor_weights,
     smallest_connected_k,
     usable_neighbors,
 )
@@ -63,6 +64,7 @@ class FVHD(BaseEstimator):
     _schedule: Schedule
     _resample_every = 0
     _resample_generator: torch.Generator | None = None
+    _nn_weights: Tensor | None = None
 
     def __init__(
         self,
@@ -80,6 +82,7 @@ class FVHD(BaseEstimator):
         verbose: bool = True,
         mutual_neighbors_epochs: int | None = 300,
         mutual_helper_factor: int = 4,
+        shared_neighbors: int | None = None,
         metric: str = "euclidean",
         n_jobs: int = -1,
         config: FVHDConfig | None = None,
@@ -108,6 +111,9 @@ class FVHD(BaseEstimator):
             mutual_neighbors_epochs (Optional[int]): Length of the late phase.
                 Ignored with an optimizer.
             mutual_helper_factor (int): Helper graph size, in multiples of nn.
+            shared_neighbors (Optional[int]): Weight each neighbor edge by the Jaccard
+                overlap of both points' nearest neighbors, this many each plus the point
+                itself; None turns it off.
             metric (str): Distance metric for KNN.
             n_jobs (int): Parallel jobs for KNN search.
             config (Optional[FVHDConfig]): Configuration object.
@@ -135,6 +141,7 @@ class FVHD(BaseEstimator):
         self.verbose = verbose
         self.mutual_neighbors_epochs = mutual_neighbors_epochs
         self.mutual_helper_factor = mutual_helper_factor
+        self.shared_neighbors = shared_neighbors
         self.metric = metric
         self.n_jobs = n_jobs
         self.config = config
@@ -185,6 +192,7 @@ class FVHD(BaseEstimator):
                 - nn_idx (Optional[np.ndarray]): Precomputed nearest neighbor idxs.
                 - rn_idx (Optional[np.ndarray]): Precomputed random neighbor idxs.
                 - mutual_idx (Optional[np.ndarray]): Precomputed mn idxs.
+                - nn_weights (Optional[np.ndarray]): Precomputed edge weights, one per nn idx.
                 - graph (Optional[Graph]): Graph object containing nearest idxs.
 
         Returns:
@@ -193,6 +201,7 @@ class FVHD(BaseEstimator):
         nn_idx: np.ndarray | None = fit_params.get("nn_idx")
         rn_idx: np.ndarray | None = fit_params.get("rn_idx")
         mutual_idx: np.ndarray | None = fit_params.get("mutual_idx")
+        nn_weights: np.ndarray | None = fit_params.get("nn_weights")
         graph = fit_params.get("graph")  # type: Graph | None
         self._schedule = self._validated_config().schedule
         generator = _torch_generator(self.random_state)
@@ -203,10 +212,17 @@ class FVHD(BaseEstimator):
             if hasattr(graph, "indexes") and graph.indexes is not None:
                 nn_idx = graph.indexes
 
-        nn_idx, mutual_idx = self._compute_graphs(X_np, nn_idx, mutual_idx)
+        nn_idx, mutual_idx, nn_weights = self._compute_graphs(X_np, nn_idx, mutual_idx, nn_weights)
 
         x_data = torch.tensor(X_np, dtype=torch.float32).to(self.device)
         self._n_samples = x_data.shape[0]
+        self._nn_weights = (
+            None
+            if nn_weights is None
+            else torch.tensor(
+                nn_weights[:, : self.nn, None], dtype=torch.float32, device=self.device
+            )
+        )
 
         nn_tensor = torch.tensor(nn_idx.astype(np.int32)).to(self.device)
 
@@ -244,10 +260,14 @@ class FVHD(BaseEstimator):
         X: np.ndarray,
         nn_idx: np.ndarray | None = None,
         mutual_idx: np.ndarray | None = None,
-    ) -> tuple[np.ndarray, np.ndarray | None]:
+        nn_weights: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None]:
         has_late_phase = self.optimizer is None and self.mutual_neighbors_epochs
         needs_helper = has_late_phase and mutual_idx is None
-        wanted = self.nn * self.mutual_helper_factor if needs_helper else self.nn
+        shared = self.shared_neighbors if nn_weights is None else None
+        wanted = max(
+            self.nn, self.nn * self.mutual_helper_factor if needs_helper else 0, shared or 0
+        )
 
         available = len(X) - 1 if nn_idx is None else usable_neighbors(nn_idx)
         k = max(self.nn, min(wanted, available))
@@ -257,7 +277,9 @@ class FVHD(BaseEstimator):
         self._warn_if_disconnected(neighbors)
         if needs_helper:
             mutual_idx = keep_mutual(nn_idx, neighbors)
-        return nn_idx, mutual_idx
+        if shared:
+            nn_weights = shared_neighbor_weights(neighbors, self.nn, shared)
+        return nn_idx, mutual_idx, nn_weights
 
     def _warn_if_disconnected(self, neighbors: np.ndarray) -> None:
         share = largest_component_share(neighbors[:, : self.nn])
@@ -312,7 +334,7 @@ class FVHD(BaseEstimator):
         nn_diffs, nn_dist = self._calculate_distances(NN)
         rn_diffs, rn_dist = self._calculate_distances(RN)
 
-        total = stress(nn_dist, rn_dist, self.c)
+        total = stress(nn_dist, rn_dist, self.c, nn_weights=self._nn_weights)
         (total / (2 * self.nn)).backward()
         optimizer.step()
         return total.detach() / self._n_samples
@@ -415,10 +437,8 @@ class FVHD(BaseEstimator):
         sqrt_velocity = torch.sqrt(squared_velocity)
 
         if self.velocity_limit:
-            mask = squared_velocity > self._max_velocity**2
-            if mask.any():
-                scale = self._max_velocity / (sqrt_velocity[mask] + 1e-8)
-                self._delta_x[mask] *= scale.reshape(-1, 1)
+            scale = self._max_velocity / (sqrt_velocity + 1e-8)
+            self._delta_x *= scale.clamp(max=1.0)[..., None]
 
         self._x += self._step_size * self._delta_x
 
@@ -428,7 +448,8 @@ class FVHD(BaseEstimator):
         if self.velocity_limit:
             self._delta_x *= self._vel_dump
 
-        return stress(nn_dist, rn_dist, self.c, self._in_late_phase()) / self._n_samples
+        late = self._in_late_phase()
+        return stress(nn_dist, rn_dist, self.c, late, self._nn_weights) / self._n_samples
 
     def _auto_adaptation(self, sqrt_velocity):
         """
@@ -462,6 +483,8 @@ class FVHD(BaseEstimator):
             f_nn = nn_attraction * nn_diffs
         else:
             f_nn = nn_diffs
+        if self._nn_weights is not None:
+            f_nn = self._nn_weights * f_nn
 
         f_rn = (rn_dist - 1) / (rn_dist + 1e-8) * rn_diffs
 

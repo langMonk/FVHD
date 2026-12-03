@@ -25,3 +25,17 @@ def mutual_mask(indexes: NDArray, helper: NDArray | None = None) -> NDArray:
 
 def keep_mutual(indexes: NDArray, helper: NDArray | None = None) -> NDArray:
     return np.where(mutual_mask(indexes, helper), indexes, np.arange(len(indexes))[:, None])
+
+
+def shared_neighbor_weights(neighbors: NDArray, nn: int, k: int) -> NDArray:
+    lists = np.hstack([np.arange(len(neighbors))[:, None], neighbors[:, :k]])
+    size = lists.shape[1]
+    rows_per_chunk = max(1, 2**24 // (nn * size * size))
+    overlap = np.empty((len(lists), nn), dtype=np.float32)
+    for start in range(0, len(lists), rows_per_chunk):
+        stop = start + rows_per_chunk
+        partners = lists[neighbors[start:stop, :nn]]
+        matches = lists[start:stop, None, :, None] == partners[:, :, None, :]
+        overlap[start:stop] = matches.sum(axis=(2, 3))
+    jaccard = overlap / (2 * size - overlap)
+    return jaccard / jaccard.mean()

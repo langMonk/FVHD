@@ -66,6 +66,22 @@ The constant-size force is the gradient of the Euclidean distance, not of the L1
 
 The late phase raises class purity a lot but lowers global structure: triplet accuracy falls from 0.633 to 0.610 on MNIST and from 0.629 to 0.591 on EMNIST. Set `mutual_neighbors_epochs=None` if global structure matters more.
 
+### Shared-neighbour weights
+
+With `shared_neighbors=15`, each neighbour edge is weighted by the Jaccard overlap of its two points' neighbourhoods, each the point itself and its 15 nearest neighbours. The weights are scaled to a mean of 1, so edges between points with many common neighbours pull harder, and edges that bridge two groups pull less. They apply in both phases and with an optimizer. When FVHD searches the neighbours itself, it finds at least 15; a graph you pass with fewer columns gives weights from the columns it has. The weights take about 0.1 s for 60,000 points.
+
+In the benchmark (5 seeds, default mode), the weights kept more of each neighbourhood and some global structure, at a small cost in class purity over large neighbourhoods:
+
+| | `Q_NX(15)` | `AUC R_NX` | `triplet` | `cf100` |
+|---|---|---|---|---|
+| MNIST | 0.218 → 0.279 | 0.248 → 0.278 | 0.610 → 0.614 | 0.961 → 0.957 |
+| EMNIST | 0.240 → 0.291 | 0.210 → 0.234 | 0.590 → 0.604 | 0.619 → 0.592 |
+| Grid | 0.687 → 0.704 | 0.694 → 0.713 | 0.939 → 0.946 | – |
+| Torus | 0.641 → 0.650 | 0.608 → 0.605 | 0.947 → 0.950 | – |
+| Digits | 0.388 → 0.440 | 0.337 → 0.357 | 0.672 → 0.667 | 0.941 → 0.942 |
+
+With 30 neighbours the gains are a little smaller, and so is the loss on EMNIST (`cf100` 0.607). The option is off by default: it was tested on these five datasets only, and it adds weights to the binary graph of the published method.
+
 ## Example with MNIST
 
 ```python
@@ -93,6 +109,7 @@ embeddings = fvhd.fit_transform(X)
 - `velocity_limit`: Enable velocity limiting for stability
 - `mutual_neighbors_epochs`: Length of the late phase, in epochs (default: 300; `None` turns it off). Ignored with an `optimizer`
 - `mutual_helper_factor`: Size of the late-phase helper graph, in multiples of `nn` (default: 4)
+- `shared_neighbors`: Weight each neighbour edge by the neighbours its two points share, counting this many per point (default: `None`, which turns it off; at least `nn`). See [Shared-neighbour weights](#shared-neighbour-weights)
 
 `FVHD` follows scikit-learn's estimator conventions: the constructor only stores parameters, and `fit` checks them. It has no `transform`, like scikit-learn's `MDS`, so it can only be the last step of a pipeline.
 

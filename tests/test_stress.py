@@ -23,9 +23,14 @@ def random_pairs(count, seed):
     return torch.randint(N, (N * count,), generator=torch.Generator().manual_seed(seed))
 
 
+@pytest.mark.parametrize("weighted", [False, True])
 @pytest.mark.parametrize("epoch", [0, 90])
-def test_force_is_half_the_stress_gradient(epoch):
+def test_force_is_half_the_stress_gradient(epoch, weighted):
     model = model_at_epoch(epoch)
+    if weighted:
+        model._nn_weights = torch.rand(
+            (N, NN, 1), dtype=torch.float64, generator=torch.Generator().manual_seed(3)
+        )
     nn, rn = random_pairs(NN, 1), random_pairs(RN, 2)
     nn_diffs, nn_dist = model._calculate_distances(nn)
     rn_diffs, rn_dist = model._calculate_distances(rn)
@@ -38,7 +43,7 @@ def test_force_is_half_the_stress_gradient(epoch):
     model._x.requires_grad_()
     _, nn_dist = model._calculate_distances(nn)
     _, rn_dist = model._calculate_distances(rn)
-    stress(nn_dist, rn_dist, model.c, constant_pull=model._in_late_phase()).backward()
+    stress(nn_dist, rn_dist, model.c, model._in_late_phase(), model._nn_weights).backward()
 
     assert model._x.grad is not None
     torch.testing.assert_close(f_nn + model.c * f_rn, model._x.grad / 2, atol=1e-6, rtol=1e-6)
@@ -102,7 +107,7 @@ def test_diverging_optimizer_raises_an_error():
 
 def test_optimizer_mode_builds_no_mutual_graph():
     X = np.random.default_rng(0).normal(size=(N, 4)).astype(np.float32)
-    nn_idx, mutual_idx = FVHD(optimizer=torch.optim.Adam, verbose=False)._compute_graphs(X)
+    nn_idx, mutual_idx, _ = FVHD(optimizer=torch.optim.Adam, verbose=False)._compute_graphs(X)
 
     assert nn_idx.shape == (N, 8)
     assert mutual_idx is None

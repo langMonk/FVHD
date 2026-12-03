@@ -57,7 +57,7 @@ def _content_hash(X: NDArray) -> bytes:
 
 class FVHDRunner:
     def __init__(self) -> None:
-        self._graphs: dict[Any, tuple[NDArray, NDArray | None, float]] = {}
+        self._graphs: dict[Any, tuple[NDArray, NDArray | None, NDArray | None, float]] = {}
 
     def __call__(self, X: NDArray, options: dict[str, Any], seed: int, device: str) -> Run:
         arguments: dict[str, Any] = {"device": device, "verbose": False, **options}
@@ -69,17 +69,20 @@ class FVHDRunner:
             model.metric,
             model.mutual_neighbors_epochs,
             model.mutual_helper_factor,
+            model.shared_neighbors,
             model.optimizer,
         )
         if key not in self._graphs:
             start = time.perf_counter()
-            nn_idx, mutual_idx = model._compute_graphs(X)
-            self._graphs[key] = (nn_idx, mutual_idx, time.perf_counter() - start)
-        nn_idx, mutual_idx, graph_s = self._graphs[key]
+            nn_idx, mutual_idx, nn_weights = model._compute_graphs(X)
+            self._graphs[key] = (nn_idx, mutual_idx, nn_weights, time.perf_counter() - start)
+        nn_idx, mutual_idx, nn_weights, graph_s = self._graphs[key]
 
         torch.manual_seed(seed)
         start = time.perf_counter()
-        embedding = model.fit_transform(X, nn_idx=nn_idx, mutual_idx=mutual_idx)
+        embedding = model.fit_transform(
+            X, nn_idx=nn_idx, mutual_idx=mutual_idx, nn_weights=nn_weights
+        )
         return Run(embedding, time.perf_counter() - start, graph_s)
 
 
