@@ -73,7 +73,12 @@ def test_eta_rises_and_falls_during_a_fit(monkeypatch):
     torch.manual_seed(0)
     X, _ = make_blobs(2000, n_features=20, centers=5, random_state=0)
     FVHD(
-        nn=5, epochs=600, verbose=False, mutual_neighbors_epochs=None, schedule="autoadapt"
+        nn=5,
+        epochs=600,
+        verbose=False,
+        mutual_neighbors_epochs=None,
+        schedule="autoadapt",
+        rn_targets="unit",
     ).fit_transform(X)
 
     changes = np.sign(np.diff(trace))

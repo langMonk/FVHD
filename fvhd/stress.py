@@ -1,4 +1,9 @@
+from typing import Literal
+
+import torch
 from torch import Tensor
+
+Kernel = Literal["stress", "cauchy"]
 
 
 def stress(
@@ -7,7 +12,19 @@ def stress(
     c: float,
     constant_pull: bool = False,
     nn_weights: Tensor | None = None,
+    kernel: Kernel = "stress",
+    rn_targets: Tensor | float = 1.0,
 ) -> Tensor:
-    pull = 2 * nn_dist if constant_pull else nn_dist.square()
+    if constant_pull:
+        pull = 2 * nn_dist
+    elif kernel == "cauchy":
+        pull = 2 * torch.log1p(nn_dist.square() / 2)
+    else:
+        pull = nn_dist.square()
     attraction = (pull if nn_weights is None else nn_weights * pull).sum()
-    return attraction + c * (1 - rn_dist).square().sum()
+
+    if kernel == "cauchy":
+        push = 2 * torch.log1p(1 / (1 + rn_dist.square()))
+    else:
+        push = (rn_targets - rn_dist).square()
+    return attraction + c * push.sum()

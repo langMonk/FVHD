@@ -10,7 +10,7 @@ from sklearn.utils.validation import validate_data
 from torch import Tensor
 from torch.optim import Optimizer
 
-from .config import FVHDConfig, Schedule
+from .config import FVHDConfig, RandomTargets, Schedule
 from .initialization import Init, initial_positions
 from .knn import (
     drop_self,
@@ -20,9 +20,15 @@ from .knn import (
     smallest_connected_k,
     usable_neighbors,
 )
-from .sampling import device_generator, random_partners
+from .sampling import (
+    PartnerPool,
+    device_generator,
+    original_distances,
+    random_partners,
+    scaled_targets,
+)
 from .schedules import STEP_FACTORS
-from .stress import stress
+from .stress import Kernel, stress
 
 MIN_COMPONENT_SHARE = 0.9
 
@@ -65,13 +71,18 @@ class FVHD(BaseEstimator):
     _resample_every = 0
     _resample_generator: torch.Generator | None = None
     _nn_weights: Tensor | None = None
+    _c: float
+    _kernel: Kernel
+    _pool: PartnerPool | None = None
+    _pool_size = 32
+    _rn_targets: Tensor | float = 1.0
 
     def __init__(
         self,
         n_components: int = 2,
         nn: int = 8,
         rn: int = 2,
-        c: float = 0.1,
+        c: float | None = None,
         optimizer: type[Optimizer] | None = None,
         optimizer_kwargs: dict[str, Any] | None = None,
         epochs: int = 2000,
@@ -90,6 +101,8 @@ class FVHD(BaseEstimator):
         init: Init | np.ndarray = "pca",
         random_state: int | np.random.RandomState | None = None,
         rn_resample_every: int = 1,
+        kernel: Kernel = "stress",
+        rn_targets: RandomTargets = "distance",
     ) -> None:
         """
         Initialize FVHD.
@@ -98,7 +111,8 @@ class FVHD(BaseEstimator):
             n_components (int): Target dimensionality.
             nn (int): Number of nearest neighbors.
             rn (int): Number of random neighbors.
-            c (float): Attraction/Repulsion balance coefficient.
+            c (Optional[float]): Weight of the random pairs. None picks 30 for the Cauchy
+                kernel, 2 for distance targets without an optimizer, and 0.1 otherwise.
             optimizer (Optional[Type[Optimizer]]): PyTorch optimizer class. It minimises
                 stress / (2 * nn), so plain SGD moves each point by lr * force / nn.
             optimizer_kwargs (Dict[str, Any]): Arguments for the optimizer.
@@ -122,6 +136,9 @@ class FVHD(BaseEstimator):
             random_state (int | RandomState | None): Seed; None follows the global torch seed.
             rn_resample_every (int): Epochs between new random neighbors; 0 keeps them fixed.
                 Ignored with an optimizer, which always keeps them fixed.
+            kernel (str): Force law along the edges: 'stress' or the heavy-tailed 'cauchy'.
+            rn_targets (str): Target distance of random pairs: 'distance' scales their
+                distance in X to a mean of 1, 'unit' uses 1. Ignored with kernel='cauchy'.
         """
         self.n_components = n_components
         self.nn = nn
@@ -137,6 +154,8 @@ class FVHD(BaseEstimator):
         self.init = init
         self.random_state = random_state
         self.rn_resample_every = rn_resample_every
+        self.kernel = kernel
+        self.rn_targets = rn_targets
         self.velocity_limit = velocity_limit
         self.verbose = verbose
         self.mutual_neighbors_epochs = mutual_neighbors_epochs
@@ -203,7 +222,10 @@ class FVHD(BaseEstimator):
         mutual_idx: np.ndarray | None = fit_params.get("mutual_idx")
         nn_weights: np.ndarray | None = fit_params.get("nn_weights")
         graph = fit_params.get("graph")  # type: Graph | None
-        self._schedule = self._validated_config().schedule
+        config = self._validated_config()
+        self._schedule = config.schedule
+        self._c = config.resolved_c
+        self._kernel = config.kernel
         generator = _torch_generator(self.random_state)
         X_np = X.cpu().numpy() if isinstance(X, torch.Tensor) else X
         X_np = validate_data(self, X_np, dtype=[np.float64, np.float32], ensure_min_samples=2)
@@ -238,6 +260,22 @@ class FVHD(BaseEstimator):
         self._x = positions[:, None]
         self._resample_generator = device_generator(generator, self.device)
         self._delta_x = torch.zeros_like(self._x)
+
+        self._pool = None
+        self._rn_targets = 1.0
+        if config.graded_targets and self._resample_every:
+            self._pool = PartnerPool(
+                x_data,
+                self.metric,
+                max(self._pool_size, self.rn),
+                self.device,
+                self._resample_generator,
+            )
+            rn_tensor, targets = self._pool.draw(self.rn, self._resample_generator)
+            self._rn_targets = targets[..., None]
+        elif config.graded_targets:
+            targets = scaled_targets(original_distances(x_data, rn_tensor, self.metric))
+            self._rn_targets = targets[..., None]
 
         nn_tensor_flat = nn_tensor.reshape(-1)
         rn_tensor_flat = rn_tensor.reshape(-1)
@@ -298,9 +336,24 @@ class FVHD(BaseEstimator):
     def _resample(self, epoch: int, RN: Tensor) -> Tensor:
         if not self._resample_every or epoch == 0 or epoch % self._resample_every:
             return RN
-        return random_partners(
-            self._n_samples, self.rn, self.device, self._resample_generator
-        ).reshape(-1)
+        if self._pool is None:
+            return random_partners(
+                self._n_samples, self.rn, self.device, self._resample_generator
+            ).reshape(-1)
+        partners, targets = self._pool.draw(self.rn, self._resample_generator)
+        self._rn_targets = targets[..., None]
+        return partners.reshape(-1)
+
+    def _stress(self, nn_dist: Tensor, rn_dist: Tensor, constant_pull: bool = False) -> Tensor:
+        return stress(
+            nn_dist,
+            rn_dist,
+            self._c,
+            constant_pull,
+            self._nn_weights,
+            self._kernel,
+            self._rn_targets,
+        )
 
     def _optimizer_method(self, N, NN, RN):
         """Optimization using PyTorch optimizers."""
@@ -331,7 +384,7 @@ class FVHD(BaseEstimator):
         nn_diffs, nn_dist = self._calculate_distances(NN)
         rn_diffs, rn_dist = self._calculate_distances(RN)
 
-        total = stress(nn_dist, rn_dist, self.c, nn_weights=self._nn_weights)
+        total = self._stress(nn_dist, rn_dist)
         (total / (2 * self.nn)).backward()
         optimizer.step()
         return total.detach() / self._n_samples
@@ -385,8 +438,7 @@ class FVHD(BaseEstimator):
             nn_dist, rn_dist = self.__force_directed_step(neighbors, RN)
 
             if self.verbose and i % 100 == 0:
-                late = self._in_late_phase()
-                loss = stress(nn_dist, rn_dist, self.c, late, self._nn_weights) / self._n_samples
+                loss = self._stress(nn_dist, rn_dist, self._in_late_phase()) / self._n_samples
                 print(f"\rEpoch {i}/{self.epochs} loss: {loss.item():.4f}", end="")
 
         if self.verbose:
@@ -408,7 +460,7 @@ class FVHD(BaseEstimator):
 
         assert self._delta_x is not None, "self._delta_x must be initialized"
         assert self._x is not None, "self._x must be initialized"
-        self._delta_x.mul_(self._a).sub_(f_nn, alpha=self._b).sub_(f_rn, alpha=self._b * self.c)
+        self._delta_x.mul_(self._a).sub_(f_nn, alpha=self._b).sub_(f_rn, alpha=self._b * self._c)
         speed = torch.linalg.vector_norm(self._delta_x, dim=-1)
 
         if self.velocity_limit:
@@ -454,12 +506,18 @@ class FVHD(BaseEstimator):
         """
         if self._in_late_phase():
             f_nn = nn_diffs / (nn_dist + 1e-8)
+        elif self._kernel == "cauchy":
+            f_nn = 2 / (2 + nn_dist.square()) * nn_diffs
         else:
             f_nn = nn_diffs
         if self._nn_weights is not None:
             f_nn = self._nn_weights * f_nn
 
-        f_rn = (rn_dist - 1) / (rn_dist + 1e-8) * rn_diffs
+        if self._kernel == "cauchy":
+            squared = rn_dist.square()
+            f_rn = -2 / ((1 + squared) * (2 + squared)) * rn_diffs
+        else:
+            f_rn = (rn_dist - self._rn_targets) / (rn_dist + 1e-8) * rn_diffs
 
         return self._net_force(f_nn, NN), self._net_force(f_rn, RN)
 

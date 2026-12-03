@@ -5,8 +5,14 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .initialization import Init
+from .sampling import TARGET_METRICS
+from .stress import Kernel
 
 Schedule = Literal["linear", "cosine", "constant", "autoadapt"]
+RandomTargets = Literal["distance", "unit"]
+CAUCHY_C = 30.0
+GRADED_C = 2.0
+UNIT_C = 0.1
 
 
 class FVHDConfig(BaseModel):
@@ -20,7 +26,13 @@ class FVHDConfig(BaseModel):
     rn_resample_every: int = Field(
         default=1, ge=0, description="Epochs between new random neighbors, 0 keeps them fixed."
     )
-    c: float = Field(default=0.1, description="Attraction/Repulsion balance coefficient.")
+    c: float | None = Field(
+        default=None, description="Weight of the random pairs; None picks one for the mode."
+    )
+    kernel: Kernel = Field(default="stress", description="Force law: stress or cauchy.")
+    rn_targets: RandomTargets = Field(
+        default="distance", description="Target distance of random pairs: distance or unit."
+    )
     epochs: int = Field(default=2000, description="Number of optimization epochs.")
     eta: float = Field(default=0.2, description="Initial learning rate / Step size.")
     schedule: Schedule = Field(default="linear", description="How the step size changes.")
@@ -66,6 +78,27 @@ class FVHDConfig(BaseModel):
                 f"autoadapt is deprecated and overrides schedule; use schedule={self.schedule!r}",
                 FutureWarning,
                 stacklevel=2,
+            )
+        return self
+
+    @property
+    def resolved_c(self) -> float:
+        if self.c is not None:
+            return self.c
+        if self.kernel == "cauchy":
+            return CAUCHY_C
+        return GRADED_C if self.graded_targets and self.optimizer is None else UNIT_C
+
+    @property
+    def graded_targets(self) -> bool:
+        return self.kernel == "stress" and self.rn_targets == "distance"
+
+    @model_validator(mode="after")
+    def _target_distances_need_a_known_metric(self) -> "FVHDConfig":
+        if self.graded_targets and self.metric not in TARGET_METRICS:
+            raise ValueError(
+                f"rn_targets='distance' supports the metrics {', '.join(TARGET_METRICS)}; "
+                f"use rn_targets='unit' with metric={self.metric!r}"
             )
         return self
 

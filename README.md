@@ -98,7 +98,9 @@ embeddings = fvhd.fit_transform(X)
 - `nn`: Number of nearest neighbors (default: 8)
 - `rn`: Number of random neighbors (default: 2)
 - `rn_resample_every`: Epochs between new random neighbours (default: 1; `0` draws them once, as in the published method). Ignored with an `optimizer`, which always keeps them fixed
-- `c`: Repulsion strength coefficient (default: 0.1)
+- `c`: Weight of the random pairs (default: `None`, which picks 2 for `rn_targets="distance"`, 0.1 for `rn_targets="unit"` or with an `optimizer`, and 30 for `kernel="cauchy"`)
+- `rn_targets`: Target distance of each random pair: `"distance"` (default), its distance in `X` scaled to a mean of 1, or `"unit"`, always 1 as in the published method. Ignored with `kernel="cauchy"`. See [Random-pair targets](#random-pair-targets)
+- `kernel`: Force along the edges: `"stress"` (default) or the heavy-tailed `"cauchy"`. See [Cauchy kernel](#cauchy-kernel)
 - `eta`: Initial learning rate (default: 0.2)
 - `schedule`: How the learning rate changes: `"linear"` decay to zero (default), `"cosine"`, `"constant"` or `"autoadapt"`
 - `epochs`: Number of optimization epochs (default: 2000)

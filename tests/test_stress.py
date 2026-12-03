@@ -10,11 +10,15 @@ NN = 5
 RN = 2
 
 
-def model_at_epoch(epoch):
+def model_at_epoch(epoch, kernel="stress", graded=False):
     generator = torch.Generator().manual_seed(0)
     model = FVHD(nn=NN, rn=RN, c=0.3, epochs=100, mutual_neighbors_epochs=20, verbose=False)
     model._n_samples = N
     model._current_epoch = epoch
+    model._c = 0.3
+    model._kernel = kernel
+    if graded:
+        model._rn_targets = 0.5 + torch.rand((N, RN, 1), dtype=torch.float64, generator=generator)
     model._x = torch.randn((N, 1, 2), dtype=torch.float64, generator=generator)
     return model
 
@@ -23,10 +27,13 @@ def random_pairs(count, seed):
     return torch.randint(N, (N * count,), generator=torch.Generator().manual_seed(seed))
 
 
+@pytest.mark.parametrize(
+    ("kernel", "graded"), [("stress", False), ("stress", True), ("cauchy", False)]
+)
 @pytest.mark.parametrize("weighted", [False, True])
 @pytest.mark.parametrize("epoch", [0, 90])
-def test_force_is_half_the_stress_gradient(epoch, weighted):
-    model = model_at_epoch(epoch)
+def test_force_is_half_the_stress_gradient(epoch, weighted, kernel, graded):
+    model = model_at_epoch(epoch, kernel, graded)
     if weighted:
         model._nn_weights = torch.rand(
             (N, NN, 1), dtype=torch.float64, generator=torch.Generator().manual_seed(3)
@@ -42,10 +49,10 @@ def test_force_is_half_the_stress_gradient(epoch, weighted):
     model._x.requires_grad_()
     _, nn_dist = model._calculate_distances(nn)
     _, rn_dist = model._calculate_distances(rn)
-    stress(nn_dist, rn_dist, model.c, model._in_late_phase(), model._nn_weights).backward()
+    model._stress(nn_dist, rn_dist, model._in_late_phase()).backward()
 
     assert model._x.grad is not None
-    torch.testing.assert_close(f_nn + model.c * f_rn, model._x.grad / 2, atol=1e-6, rtol=1e-6)
+    torch.testing.assert_close(f_nn + model._c * f_rn, model._x.grad / 2, atol=1e-6, rtol=1e-6)
 
 
 def test_reported_stress_sums_over_edges():
@@ -102,6 +109,26 @@ def test_diverging_optimizer_raises_an_error():
 
     with pytest.raises(RuntimeError, match="smaller learning rate"):
         model.fit(X)
+
+
+def test_graded_targets_pull_random_pairs_to_their_target():
+    nn_dist = torch.zeros((N, NN, 1))
+    rn_dist = torch.full((N, RN, 1), 2.0)
+
+    assert stress(nn_dist, rn_dist, 1.0, rn_targets=2.0).item() == 0.0
+    assert stress(nn_dist, rn_dist, 1.0).item() == pytest.approx(N * RN)
+
+
+def test_cauchy_forces_are_bounded():
+    distances = torch.logspace(-3, 3, 200, dtype=torch.float64).reshape(-1, 1, 1)
+    nn_dist = distances.clone().requires_grad_()
+    rn_dist = distances.clone().requires_grad_()
+    stress(nn_dist, rn_dist, 1.0, kernel="cauchy").backward()
+
+    assert nn_dist.grad is not None and rn_dist.grad is not None
+    assert nn_dist.grad.max() <= np.sqrt(2) + 1e-9
+    assert (rn_dist.grad <= 0).all() and rn_dist.grad.min() > -1
+    assert stress(nn_dist, torch.zeros_like(rn_dist), 1.0, kernel="cauchy").isfinite()
 
 
 def test_optimizer_mode_builds_no_mutual_graph():
