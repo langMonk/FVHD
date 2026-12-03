@@ -69,10 +69,9 @@ def test_bad_init_arrays_are_rejected(X, init):
         start(X, init=init)
 
 
-def test_unknown_init_is_rejected():
-    options: dict[str, Any] = {"init": "magic"}
+def test_unknown_init_is_rejected(X):
     with pytest.raises(ValueError, match="init"):
-        FVHD(**options)
+        start(X, init="magic")
 
 
 @pytest.mark.parametrize("init", ["pca", "random"])
@@ -96,5 +95,7 @@ def test_embedding_can_seed_another_fit(X):
     np.testing.assert_allclose(start(X, init=first), first, rtol=1e-6)
 
 
-def test_init_survives_clone():
-    assert clone(FVHD(init="random")).init == "random"
+def test_init_array_survives_clone():
+    init = np.zeros((80, 2))
+
+    np.testing.assert_array_equal(clone(FVHD(init=init)).init, init)

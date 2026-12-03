@@ -70,24 +70,24 @@ def test_linear_schedule_is_the_default_everywhere():
     assert FVHD().eta == FVHDConfig().eta
 
 
-def test_unknown_schedule_is_rejected():
+def test_unknown_schedule_is_rejected(X):
     options: dict[str, Any] = {"schedule": "sometimes"}
     with pytest.raises(ValueError, match="schedule"):
-        FVHD(**options)
+        FVHD(**options).fit(X)
 
 
 @pytest.mark.parametrize(("autoadapt", "schedule"), [(True, "autoadapt"), (False, "constant")])
-def test_deprecated_autoadapt_selects_a_schedule(autoadapt, schedule):
+def test_deprecated_autoadapt_selects_a_schedule(monkeypatch, X, autoadapt, schedule):
     with pytest.warns(FutureWarning, match="schedule"):
-        model = FVHD(autoadapt=autoadapt)
+        deprecated = step_sizes_used(monkeypatch, X, autoadapt=autoadapt)
 
-    assert model.schedule == schedule
+    np.testing.assert_array_equal(deprecated, step_sizes_used(monkeypatch, X, schedule=schedule))
 
 
 @pytest.mark.filterwarnings("error")
-def test_no_warning_without_autoadapt():
-    FVHD()
-    FVHD(schedule="autoadapt")
+@pytest.mark.parametrize("schedule", ["linear", "autoadapt"])
+def test_no_warning_without_autoadapt(X, schedule):
+    FVHD(epochs=1, verbose=False, schedule=schedule).fit(X)
 
 
 def test_schedule_survives_clone():
