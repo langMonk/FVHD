@@ -72,7 +72,6 @@ if __name__ == "__main__":
         epochs=2000,
         device="mps",
         velocity_limit=True,
-        mutual_neighbors_epochs=100,
     )
 
     embeddings = fvhd.fit_transform(X)
