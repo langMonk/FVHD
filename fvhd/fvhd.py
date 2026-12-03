@@ -105,6 +105,8 @@ class FVHD(BaseEstimator, TransformerMixin):
         self._curr_max_velo_idx = 0
         self._max_velocity = 1.0
         self._vel_dump = 0.95
+        self._min_eta = 0.01
+        self._max_eta = 0.5
         self._a = 0.9
         self._b = 0.3
 
@@ -290,11 +292,7 @@ class FVHD(BaseEstimator, TransformerMixin):
             current_NN = NN
             current_NN_new = nn_new
 
-            if (
-                self.mutual_neighbors_epochs
-                and (self.epochs - i <= self.mutual_neighbors_epochs)
-                and mutual_indexes is not None
-            ):
+            if self._in_late_phase():
                 mutual_nn = (
                     torch.tensor(mutual_indexes[:, : self.nn].astype(np.int32))
                     .to(self.device)
@@ -359,28 +357,28 @@ class FVHD(BaseEstimator, TransformerMixin):
         """
         assert self._delta_x is not None, "self._delta_x must be initialized"
         assert self._curr_max_velo is not None, "self._curr_max_velo must be initialized"
-        v_avg = self._delta_x.mean()
+        v_rms = self._delta_x.square().sum(dim=-1).mean().sqrt()
         self._curr_max_velo[self._curr_max_velo_idx] = sqrt_velocity.max()
         self._curr_max_velo_idx = (self._curr_max_velo_idx + 1) % self._buffer_len
         v_max = self._curr_max_velo.mean()
 
-        if v_max > 10 * v_avg:
+        if self._in_late_phase() or v_max > 10 * v_rms:
             self.eta /= 1.01
-        elif v_max < 10 * v_avg:
+        elif v_max < 10 * v_rms:
             self.eta *= 1.01
 
-        if self.eta < 0.01:
-            self.eta = 0.01
+        self.eta = min(max(self.eta, self._min_eta), self._max_eta)
+
+    def _in_late_phase(self) -> bool:
+        if not self.mutual_neighbors_epochs:
+            return False
+        return self.epochs - self._current_epoch <= self.mutual_neighbors_epochs
 
     def __compute_forces(self, rn_dist, nn_diffs, rn_diffs, nn_dist, NN_new, RN_new):
         """
         Compute total forces acting on each point.
         """
-        is_mutual_phase = self.mutual_neighbors_epochs and (
-            self.epochs - self._current_epoch <= self.mutual_neighbors_epochs
-        )
-
-        if is_mutual_phase:
+        if self._in_late_phase():
             nn_attraction = 1.0 / (nn_dist + 1e-8)
             f_nn = nn_attraction * nn_diffs
         else:
