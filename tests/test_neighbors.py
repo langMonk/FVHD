@@ -5,7 +5,7 @@ import torch
 from sklearn.neighbors import NearestNeighbors
 
 from fvhd import FVHD
-from knn import NeighborConfig, NeighborGenerator, drop_self, keep_mutual, mutual_mask
+from fvhd.knn import NeighborConfig, NeighborGenerator, drop_self, keep_mutual, mutual_mask
 
 N = 60
 

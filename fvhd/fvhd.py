@@ -10,16 +10,15 @@ from sklearn.utils.validation import validate_data
 from torch import Tensor
 from torch.optim import Optimizer
 
-from knn import (
+from .config import FVHDConfig, Schedule
+from .initialization import Init, initial_positions
+from .knn import (
     drop_self,
     keep_mutual,
     largest_component_share,
     smallest_connected_k,
     usable_neighbors,
 )
-
-from .config import FVHDConfig, Schedule
-from .initialization import Init, initial_positions
 from .sampling import device_generator, random_partners
 from .schedules import STEP_FACTORS
 from .stress import stress

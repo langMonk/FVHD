@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from fvhd import FVHD
-from knn import largest_component_share, smallest_connected_k
+from fvhd.knn import largest_component_share, smallest_connected_k
 
 TWO_PAIRS_JOINED_BY_SECOND_NEIGHBOR = np.array([[1, 2], [0, 3], [3, 0], [2, 1]])
 
