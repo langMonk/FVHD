@@ -22,6 +22,7 @@ from .config import FVHDConfig, Schedule
 from .initialization import Init, initial_positions
 from .sampling import device_generator, random_partners
 from .schedules import STEP_FACTORS
+from .stress import stress
 
 MIN_COMPONENT_SHARE = 0.9
 
@@ -96,7 +97,8 @@ class FVHD(BaseEstimator):
             nn (int): Number of nearest neighbors.
             rn (int): Number of random neighbors.
             c (float): Attraction/Repulsion balance coefficient.
-            optimizer (Optional[Type[Optimizer]]): PyTorch optimizer class.
+            optimizer (Optional[Type[Optimizer]]): PyTorch optimizer class. It minimises
+                stress / (2 * nn), so plain SGD moves each point by lr * force / nn.
             optimizer_kwargs (Dict[str, Any]): Arguments for the optimizer.
             epochs (int): Number of optimization epochs.
             eta (float): Initial learning rate.
@@ -104,7 +106,8 @@ class FVHD(BaseEstimator):
             autoadapt (Optional[bool]): Deprecated, use schedule.
             velocity_limit (bool): Enable velocity limiting.
             verbose (bool): Print progress messages.
-            mutual_neighbors_epochs (Optional[int])
+            mutual_neighbors_epochs (Optional[int]): Length of the late phase.
+                Ignored with an optimizer.
             mutual_helper_factor (int): Helper graph size, in multiples of nn.
             metric (str): Distance metric for KNN.
             n_jobs (int): Parallel jobs for KNN search.
@@ -293,6 +296,8 @@ class FVHD(BaseEstimator):
 
         for i in range(self.epochs):
             loss = self._optimizer_step(optimizer_instance, NN, RN)
+            if not torch.isfinite(loss):
+                raise RuntimeError("The optimizer diverged, try a smaller learning rate")
             if loss < 1e-10:
                 return self._x[:, 0].detach().cpu().numpy()
             if self.verbose and i % 100 == 0:
@@ -308,10 +313,10 @@ class FVHD(BaseEstimator):
         nn_diffs, nn_dist = self._calculate_distances(NN)
         rn_diffs, rn_dist = self._calculate_distances(RN)
 
-        loss = torch.mean(nn_dist * nn_dist) + self.c * torch.mean((1 - rn_dist) * (1 - rn_dist))
-        loss.backward()
+        total = stress(nn_dist, rn_dist, self.c)
+        (total / (2 * self.nn)).backward()
         optimizer.step()
-        return loss
+        return total.detach() / self._n_samples
 
     def _calculate_distances(self, indices: torch.Tensor):
         assert self._x is not None, "self._x must be initialized"
@@ -424,8 +429,7 @@ class FVHD(BaseEstimator):
         if self.velocity_limit:
             self._delta_x *= self._vel_dump
 
-        loss = torch.mean(nn_dist**2) + self.c * torch.mean((1 - rn_dist) ** 2)
-        return loss
+        return stress(nn_dist, rn_dist, self.c, self._in_late_phase()) / self._n_samples
 
     def _auto_adaptation(self, sqrt_velocity):
         """
