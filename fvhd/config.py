@@ -23,7 +23,10 @@ class FVHDConfig(BaseModel):
     velocity_limit: bool = Field(default=True, description="Enable velocity limiting.")
     verbose: bool = Field(default=True, description="Enable verbose output.")
     mutual_neighbors_epochs: int | None = Field(
-        default=None, description="Epochs to use mutual neighbors graph."
+        default=300, description="Epochs to use mutual neighbors graph."
+    )
+    mutual_helper_factor: int = Field(
+        default=4, description="Helper graph size for the mutual filter, in multiples of nn."
     )
     metric: str = Field(default="euclidean", description="Distance metric for KNN.")
     n_jobs: int = Field(default=-1, description="Number of parallel jobs for KNN.")

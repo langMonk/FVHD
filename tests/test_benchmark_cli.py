@@ -59,6 +59,15 @@ def test_datasets_of_equal_shape_do_not_share_a_cached_graph():
     assert len(runner._graphs) == 3
 
 
+def test_cached_graphs_are_separate_for_each_helper_factor():
+    X = np.random.default_rng(0).normal(size=(100, 4)).astype(np.float32)
+    runner = methods.FVHDRunner()
+    for factor in (1, 4):
+        runner(X, {"epochs": 1, "nn": 3, "mutual_helper_factor": factor}, 0, "cpu")
+
+    assert len(runner._graphs) == 2
+
+
 def test_same_seed_gives_same_embedding_on_cpu():
     X = datasets.load("digits", max_samples=300).X
     method = methods.parse("fvhd:epochs=20")

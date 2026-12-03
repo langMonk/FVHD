@@ -5,6 +5,7 @@ import torch
 from sklearn.neighbors import NearestNeighbors
 
 from fvhd import FVHD
+from fvhd.config import FVHDConfig
 from knn import NeighborConfig, NeighborGenerator, drop_self, keep_mutual, mutual_mask
 
 N = 60
@@ -130,7 +131,7 @@ def test_generated_mutual_graph_has_matching_distances(X):
 
 def test_fit_and_generator_build_the_same_mutual_graph(X):
     _, mutual = NeighborGenerator(pd.DataFrame(X), NeighborConfig()).run(nn=5)
-    _, mutual_idx = FVHD(nn=5, verbose=False)._compute_graphs(X)
+    _, mutual_idx = FVHD(nn=5, mutual_helper_factor=1, verbose=False)._compute_graphs(X)
 
     np.testing.assert_array_equal(mutual_idx, mutual.indexes)
 
@@ -149,3 +150,67 @@ def test_precomputed_mutual_neighbors_are_used(X):
     _, mutual_idx = FVHD(nn=5, verbose=False)._compute_graphs(X, mutual_idx=precomputed)
 
     assert mutual_idx is precomputed
+
+
+@pytest.mark.parametrize(("k", "helper_k"), [(3, 3), (3, 12), (5, 20)])
+def test_mutual_mask_accepts_neighbors_found_in_a_wider_helper(k, helper_k):
+    helper = random_graph(30, helper_k)
+    indexes = helper[:, :k]
+    helper_sets = [set(row) for row in helper.tolist()]
+    expected = [[point in helper_sets[j] for j in row] for point, row in enumerate(indexes)]
+
+    np.testing.assert_array_equal(mutual_mask(indexes, helper), expected)
+
+
+def test_fit_filters_with_a_helper_graph_wider_than_nn(X):
+    nn_idx, mutual_idx = FVHD(nn=5, mutual_helper_factor=4, verbose=False)._compute_graphs(X)
+    expected = keep_mutual(nn_idx, expected_neighbors(X, 20))
+
+    assert mutual_idx is not None
+    assert nn_idx.shape == mutual_idx.shape == (N, 5)
+    np.testing.assert_array_equal(mutual_idx, expected)
+    assert (mutual_idx != keep_mutual(nn_idx)).any()
+
+
+def test_wide_precomputed_graph_serves_as_helper(X):
+    model = FVHD(nn=5, mutual_helper_factor=4, verbose=False)
+    from_data = model._compute_graphs(X)
+    from_graph = model._compute_graphs(X, expected_neighbors(X, 20))
+
+    for expected, actual in zip(from_data, from_graph, strict=True):
+        np.testing.assert_array_equal(actual, expected)
+
+
+def test_narrow_precomputed_graph_is_its_own_helper(X):
+    nn_idx = expected_neighbors(X, 5)
+    _, mutual_idx = FVHD(nn=5, mutual_helper_factor=4, verbose=False)._compute_graphs(X, nn_idx)
+
+    np.testing.assert_array_equal(mutual_idx, keep_mutual(nn_idx))
+
+
+def test_helper_is_capped_by_the_number_of_points(X):
+    few = X[:8]
+    nn_idx, mutual_idx = FVHD(nn=5, mutual_helper_factor=4, verbose=False)._compute_graphs(few)
+
+    assert mutual_idx is not None
+    assert nn_idx.shape == mutual_idx.shape == (8, 5)
+
+
+def test_helper_neighbors_are_not_searched_without_a_late_phase(monkeypatch, X):
+    searched = []
+    search = FVHD._nearest_neighbors
+
+    def traced(self, X, k):
+        searched.append(k)
+        return search(self, X, k)
+
+    monkeypatch.setattr(FVHD, "_nearest_neighbors", traced)
+    FVHD(nn=5, mutual_neighbors_epochs=None, verbose=False)._compute_graphs(X)
+    FVHD(nn=5, mutual_neighbors_epochs=10, verbose=False)._compute_graphs(X)
+
+    assert searched == [5, 20]
+
+
+def test_late_phase_defaults_agree_between_estimator_and_config():
+    assert FVHD().mutual_neighbors_epochs == FVHDConfig().mutual_neighbors_epochs
+    assert FVHD().mutual_helper_factor == FVHDConfig().mutual_helper_factor
