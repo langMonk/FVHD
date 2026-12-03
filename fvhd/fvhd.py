@@ -17,6 +17,7 @@ from knn import (
 )
 
 from .config import FVHDConfig, Schedule
+from .initialization import Init, initial_positions
 from .schedules import STEP_FACTORS
 
 MIN_COMPONENT_SHARE = 0.9
@@ -49,6 +50,7 @@ class FVHD(BaseEstimator, TransformerMixin):
         n_jobs: int = -1,
         config: FVHDConfig | None = None,
         schedule: Schedule = "linear",
+        init: Init | np.ndarray = "pca",
     ) -> None:
         """
         Initialize FVHD.
@@ -72,6 +74,7 @@ class FVHD(BaseEstimator, TransformerMixin):
             n_jobs (int): Parallel jobs for KNN search.
             config (Optional[FVHDConfig]): Configuration object.
             schedule (str): Step size over time: 'linear', 'cosine', 'constant' or 'autoadapt'.
+            init (str | np.ndarray): 'pca', 'random' or an array of shape (N, n_components).
         """
         if config:
             self.config = config
@@ -94,6 +97,7 @@ class FVHD(BaseEstimator, TransformerMixin):
                 metric=metric,
                 n_jobs=n_jobs,
                 schedule=schedule,
+                init=init,
             )
 
         self.n_components = self.config.n_components
@@ -107,6 +111,7 @@ class FVHD(BaseEstimator, TransformerMixin):
         self.device = self.config.device
         self.autoadapt = self.config.autoadapt
         self.schedule = self.config.schedule
+        self.init = self.config.init
         self.velocity_limit = self.config.velocity_limit
         self.verbose = self.config.verbose
         self.mutual_neighbors_epochs = self.config.mutual_neighbors_epochs
@@ -190,6 +195,9 @@ class FVHD(BaseEstimator, TransformerMixin):
         nn_tensor_flat = nn_tensor.reshape(-1)
         rn_tensor_flat = rn_tensor.reshape(-1)
 
+        self._x = initial_positions(X_np, self.init, self.n_components, self.device)[:, None]
+        self._delta_x = torch.zeros_like(self._x)
+
         if self.optimizer is None:
             # Ensure mutual_idx is not None for type checker
             mutual_idx_safe = mutual_idx if mutual_idx is not None else np.array([], dtype=np.int64)
@@ -242,8 +250,8 @@ class FVHD(BaseEstimator, TransformerMixin):
 
     def _optimizer_method(self, N, NN, RN):
         """Optimization using PyTorch optimizers."""
-        if self._x is None:
-            self._x = torch.rand((N, 1, self.n_components), requires_grad=True, device=self.device)
+        assert self._x is not None, "self._x must be initialized"
+        self._x.requires_grad_()
 
         if isinstance(self.optimizer, type):
             optimizer_instance = self.optimizer(params=[self._x], **(self.optimizer_kwargs or {}))
@@ -315,10 +323,7 @@ class FVHD(BaseEstimator, TransformerMixin):
             rn_new.expand(-1, -1, self.n_components).reshape(-1, self.n_components).to(torch.long)
         )
 
-        if self._x is None:
-            self._x = torch.rand((X_tensor.shape[0], 1, self.n_components), device=self.device)
-        if self._delta_x is None:
-            self._delta_x = torch.zeros_like(self._x)
+        assert self._x is not None, "self._x must be initialized"
 
         self._curr_max_velo = torch.zeros(self._buffer_len, device=self.device)
         self._step_size = self.eta
