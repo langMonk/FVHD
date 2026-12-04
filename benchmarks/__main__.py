@@ -183,7 +183,7 @@ def time_epochs(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m benchmarks",
-        description="Measure embedding quality and speed. See wiki/Benchmarks.md.",
+        description="Measure embedding quality and speed. See https://github.com/langMonk/FVHD/wiki/Benchmarks.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
 

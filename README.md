@@ -1,8 +1,8 @@
 # FVHD: Fast Visualization of High-Dimensional Data
 
-FVHD embeds high-dimensional data in 2 or 3 dimensions for visualisation. It keeps only a binary nearest-neighbour graph and a few random pairs per point, and lays them out with a force-directed method in which every epoch costs O(N). It runs on the CPU, on CUDA and on Apple silicon GPUs (MPS). The method comes from the [ICCS 2020 and ICCS 2023 papers](#references); the [wiki](wiki/Home.md) describes how this implementation extends it.
+FVHD embeds high-dimensional data in 2 or 3 dimensions for visualisation. It keeps only a binary nearest-neighbour graph and a few random pairs per point, and lays them out with a force-directed method in which every epoch costs O(N). It runs on the CPU, on CUDA and on Apple silicon GPUs (MPS). The method comes from the [ICCS 2020 and ICCS 2023 papers](#references); the [wiki](https://github.com/langMonk/FVHD/wiki) describes how this implementation extends it.
 
-![FVHD, UMAP and t-SNE embeddings of MNIST and EMNIST, one colour and label per class](wiki/images/fvhd-umap-tsne.png)
+![FVHD, UMAP and t-SNE embeddings of MNIST and EMNIST, one colour and label per class](benchmarks/results/fvhd-umap-tsne.png)
 
 ## Installation
 
@@ -63,7 +63,7 @@ Reducing the data to 50 dimensions first makes the neighbour search much cheaper
 | `mutual_neighbors_epochs` | 300 | A late phase that separates the classes; `None` keeps more global structure instead |
 | `random_state` | `None` | Seed; the same seed repeats the embedding exactly on the CPU |
 
-All options are described in [Parameters](wiki/Parameters.md). A precomputed neighbour graph can replace `X`; see [Neighbour graphs](wiki/Neighbour-graphs.md).
+All options are described in [Parameters](https://github.com/langMonk/FVHD/wiki/Parameters). A precomputed neighbour graph can replace `X`; see [Neighbour graphs](https://github.com/langMonk/FVHD/wiki/Neighbour-graphs).
 
 ## FVHD, UMAP and t-SNE
 
@@ -97,11 +97,11 @@ Every epoch costs O(N), so FVHD scales to large data. On all 814,255 images of E
 | UMAP | 84.7 s | 0.680 | 0.180 | 0.584 |
 | t-SNE | 433 s | **0.734** | **0.258** | 0.595 |
 
-At this size FVHD is 8 times faster than UMAP and 40 times faster than t-SNE on MPS, and keeps the most global structure. Its times include 5.1 s of approximate neighbour search and the compilation of its step. An epoch of 1,000,000 points takes 1.7 ms on MPS and 6.5 ms on the CPU, and 10,000,000 points fit on one GPU; see [Performance](wiki/Performance.md).
+At this size FVHD is 8 times faster than UMAP and 40 times faster than t-SNE on MPS, and keeps the most global structure. Its times include 5.1 s of approximate neighbour search and the compilation of its step. An epoch of 1,000,000 points takes 1.7 ms on MPS and 6.5 ms on the CPU, and 10,000,000 points fit on one GPU; see [Performance](https://github.com/langMonk/FVHD/wiki/Performance).
 
 ## Documentation
 
-Everything else is in the [wiki](wiki/Home.md): every parameter, how the method works and why its defaults were chosen, neighbour graphs, devices and memory, and how to run the benchmarks.
+Everything else is in the [wiki](https://github.com/langMonk/FVHD/wiki): every parameter, how the method works and why its defaults were chosen, neighbour graphs, devices and memory, and how to run the benchmarks.
 
 ## References
 
