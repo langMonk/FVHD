@@ -7,7 +7,7 @@ Measures the embedding quality and speed of FVHD and of reference methods, over 
 ```bash
 uv run python -m benchmarks run --datasets mnist emnist grid torus digits \
   --methods fvhd "fvhd:rn_targets=unit" "fvhd:kernel=cauchy" "fvhd:mutual_neighbors_epochs=None" pca \
-  --out benchmarks/results/5cf4bd6.json
+  --out benchmarks/results/d490bb6.json
 ```
 
 This runs FVHD with its defaults, with the earlier unit targets, with the Cauchy kernel and without the late phase, plus PCA, on MNIST, EMNIST, a 2D grid, a torus and scikit-learn's digits, with 5 seeds each, and writes a `.json` and a `.md` file. It takes about 3 minutes on Apple silicon. Add `--download` the first time to fetch the image datasets, or point `--data-root` at a folder that already has them.
@@ -29,7 +29,7 @@ This takes about 4 minutes on Apple silicon.
 ```bash
 uv run python -m benchmarks run --datasets mnist emnist grid torus digits --methods fvhd pca \
   --out benchmark-results/my-change.json
-uv run python -m benchmarks report benchmarks/results/5cf4bd6.json benchmark-results/my-change.json
+uv run python -m benchmarks report benchmarks/results/d490bb6.json benchmark-results/my-change.json
 ```
 
 Use the same device for both, and look at the spread: differences smaller than about one standard deviation are noise. Quality does not need a fast machine, but timings are only comparable on the same one.
@@ -53,6 +53,21 @@ The reference methods are optional:
 uv sync --group benchmark                            # UMAP, openTSNE, PaCMAP
 uv sync --group benchmark --group benchmark-trimap   # TriMap too; needs a C++ compiler
 ```
+
+## Time epochs on a device
+
+```bash
+uv run python -m benchmarks speed --device cuda --points 60000 1000000 10000000 --out benchmark-results/cuda.json
+```
+
+This fits random graphs of the given sizes (`nn=8`, 16 random features) and prints a table with one row per size and `--compile` setting (`off`, `on` or both):
+
+- `Setup [s]`: a 2-epoch fit without compiling, which is mostly the PCA start and the random-pair targets
+- `Compile [s]`: how much longer the same fit takes compiled, after a small compiled fit has loaded the compiler. Sizes in PyTorch's on-disk cache of compiled kernels take almost nothing
+- `Main [ms]`, `Late [ms]`: milliseconds per epoch of each phase, from the difference between fits of 100 and 600 epochs, median over `--repeats`
+- `Peak [MiB]`: the most device memory held during a 30-epoch fit with both phases. On CUDA it comes from `torch.cuda.max_memory_allocated`. On MPS it is read after every operation, so it is left out for compiled fits, which run few operations
+
+Random graphs have no locality, so they show the slowest case. Real neighbour graphs gain from the point order that fits of 100,000 points or more use; see the [README](../README.md#devices-and-speed). FVHD options go after `--options`, for example `--options rn_targets=unit`.
 
 ## Metrics
 
@@ -82,7 +97,8 @@ Distance ties are broken by point index, as in the co-ranking matrix. Datasets a
 
 ## Committed results
 
-- [`results/5cf4bd6.md`](results/5cf4bd6.md): the baseline, the same methods as `1764c44` at commit `5cf4bd6`
+- [`results/d490bb6.md`](results/d490bb6.md): the baseline, the same methods as `5cf4bd6` at commit `d490bb6`
+- [`results/5cf4bd6.md`](results/5cf4bd6.md): the previous baseline, the same methods as `1764c44` at commit `5cf4bd6`
 - [`results/1764c44.md`](results/1764c44.md): the previous baseline, FVHD with the defaults of commit `1764c44`, with `rn_targets="unit"` (the earlier defaults), with `kernel="cauchy"` and without the late phase, plus PCA
 - [`results/f01872e.md`](results/f01872e.md): an earlier baseline, FVHD with the defaults of commit `f01872e`, plus PCA
 - [`results/v0.2.0.md`](results/v0.2.0.md): FVHD 0.2.0 without the late phase, with 100 late epochs (as in `main.py`) and with the defaults, plus PCA
@@ -105,6 +121,10 @@ Milliseconds per epoch on `"mps"`, measured as in the [README](../README.md#devi
 
 On the CPU an epoch takes 3.45, 3.10 and 2.34 ms at 60,000 points and 30.2, 26.1 and 18.3 ms at 1,000,000. The peak device memory of a fit fell from 1.2 GiB to 0.5 GiB per million points, partly because `X` (50 columns here) is no longer copied.
 
+At `d490bb6`, the neighbour search can be approximate and cached, the CPU has a Numba kernel, random pairs without targets are cyclic shifts, and fits of 100,000 points or more renumber their points. Every score is within the seed spread of `5cf4bd6`. The neighbour graph of MNIST and EMNIST takes 0.8 s instead of 1.2 and 1.1 s, as the mutual filter compares neighbour lists instead of sorting all edges. With `rn_targets="unit"` or the Cauchy kernel, they embed in 0.2–0.3 s instead of 0.4 s, since the shifted pairs need no draw outside the compiled step.
+
+On the CPU of the same machine an epoch with the defaults takes 0.38 ms at 60,000 points and 6.5 ms at 1,000,000 with the Numba kernel, against 2.31 and 20.2 ms with PyTorch and 3.45 and 30.2 ms with v0.2.0, measured with `python -m benchmarks speed`. MNIST embeds on the CPU in 1 s instead of 4.9 s.
+
 ## Not covered yet
 
-smallNORB and RCV-Reuters from the papers have no loader; convert them to `.npz` and use `npz:<path>`. The kNN graph is cached in memory only, and an on-disk cache is planned with the pluggable kNN backends.
+smallNORB and RCV-Reuters from the papers have no loader; convert them to `.npz` and use `npz:<path>`.

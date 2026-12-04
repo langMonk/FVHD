@@ -10,7 +10,7 @@ from typing import Any
 
 import torch
 
-from . import datasets, methods, report
+from . import datasets, methods, report, speed
 from .metrics import Evaluation, Evaluator
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -124,6 +124,22 @@ def run(args: argparse.Namespace) -> int:
     return 1 if failures else 0
 
 
+def time_epochs(args: argparse.Namespace) -> int:
+    device = _auto_device() if args.device == "auto" else args.device
+    options = methods.parse("fvhd:" + ",".join(args.options)).options
+    rows = []
+    for n_points in args.points:
+        for compile in args.compile:
+            row = speed.measure(device, n_points, compile == "on", repeats=args.repeats, **options)
+            rows.append(row)
+            print(row, flush=True)
+            if args.out:
+                args.out.parent.mkdir(parents=True, exist_ok=True)
+                args.out.write_text(json.dumps({"meta": _metadata(), "rows": rows}, indent=1))
+    print(f"\n{speed.markdown(rows)}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m benchmarks",
@@ -147,10 +163,20 @@ def main(argv: list[str] | None = None) -> int:
     reporter = commands.add_parser("report", help="print tables for one or more result files")
     reporter.add_argument("files", nargs="+", type=Path)
 
+    timer = commands.add_parser("speed", help="time epochs and peak memory on random graphs")
+    timer.add_argument("--device", default="auto", help="auto, cpu, cuda or mps (default: auto)")
+    timer.add_argument("--points", nargs="+", type=int, default=[60_000, 1_000_000])
+    timer.add_argument("--compile", nargs="+", choices=["off", "on"], default=["off", "on"])
+    timer.add_argument("--repeats", type=int, default=3)
+    timer.add_argument("--options", nargs="*", default=[], metavar="K=V", help="FVHD options")
+    timer.add_argument("--out", type=Path, help="JSON file for the rows")
+
     args = parser.parse_args(argv)
     if args.command == "report":
         print(report.markdown(args.files))
         return 0
+    if args.command == "speed":
+        return time_epochs(args)
     return run(args)
 
 

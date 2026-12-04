@@ -18,6 +18,9 @@ dependencies = [
     "pydantic>=2.0.0",
 ]
 
+[project.optional-dependencies]
+fast = ["numba>=0.60", "pynndescent>=0.5.13"]
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

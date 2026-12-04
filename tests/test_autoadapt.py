@@ -14,7 +14,8 @@ def adapted(velocities, eta=0.2, late=False, steps=1):
     speed = velocities.norm(dim=-1, keepdim=True)
     speeds = torch.full((SPEED_HISTORY,), float(speed.max()))
     for _ in range(steps):
-        eta_t, speeds = adapt(eta_t, speeds, speed, velocities, late)
+        mean_square = velocities.square().sum(-1).mean()
+        eta_t, speeds = adapt(eta_t, speeds, speed.max(), mean_square, late)
     return float(eta_t)
 
 

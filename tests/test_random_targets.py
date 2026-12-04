@@ -6,7 +6,13 @@ from scipy.stats import spearmanr
 
 from fvhd import FVHD
 from fvhd.config import FVHDConfig
-from fvhd.sampling import PartnerSampler, original_distances, random_partners, scaled_targets
+from fvhd.sampling import (
+    PartnerSampler,
+    ShiftSampler,
+    original_distances,
+    random_partners,
+    scaled_targets,
+)
 
 X = np.random.default_rng(0).normal(size=(200, 5)).astype(np.float32)
 SCIPY_NAMES = {"l2": "euclidean", "manhattan": "cityblock", "l1": "cityblock"}
@@ -62,6 +68,19 @@ def test_pool_draws_distinct_rows_with_their_targets():
     assert (partners != torch.arange(len(X))).all()
 
 
+@pytest.mark.parametrize("n_points", [5, 1000])
+def test_shifts_pair_every_point_once_each_way(n_points):
+    sampler = ShiftSampler.random(n_points, 3, 1, torch.device("cpu"), torch.int64)
+
+    for epoch in range(1, 50):
+        sampler.draw(epoch)
+        partners, _ = sampler.current()
+        assert len(set(sampler.shifts.tolist())) == min(3, n_points - 1)
+        assert (partners != torch.arange(n_points)).all()
+        for row in partners:
+            assert sorted(row.tolist()) == list(range(n_points))
+
+
 def fitted_engine(monkeypatch, model, **fit_params):
     captured = []
     run = FVHD._force_directed_method
@@ -90,7 +109,7 @@ def test_given_partners_get_their_scaled_distances(monkeypatch):
 def test_unit_targets_and_the_cauchy_kernel_need_no_distances(monkeypatch, options):
     model = FVHD(epochs=3, verbose=False, random_state=0, **options)
     sampler = fitted_engine(monkeypatch, model).sampler
-    assert sampler.fresh and (sampler.targets == 1).all()
+    assert sampler.shifted and sampler.current()[1] is None
 
 
 def test_graded_targets_keep_more_global_structure():

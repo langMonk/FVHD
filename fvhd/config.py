@@ -5,6 +5,7 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .initialization import Init
+from .knn import KnnBackend
 from .sampling import TARGET_METRICS
 from .stress import Kernel
 
@@ -45,7 +46,7 @@ class FVHDConfig(BaseModel):
     random_state: int | np.random.RandomState | None = Field(
         default=None, description="Seed for the start and the random neighbors."
     )
-    device: str = Field(default="cpu", description="Computing device (cpu, cuda, mps).")
+    device: str = Field(default="cpu", description="Computing device (cpu, cuda, mps or auto).")
     autoadapt: bool | None = Field(default=None, description="Deprecated, use schedule.")
     velocity_limit: bool = Field(default=True, description="Enable velocity limiting.")
     verbose: bool = Field(default=True, description="Enable verbose output.")
@@ -62,6 +63,10 @@ class FVHDConfig(BaseModel):
     )
     metric: str = Field(default="euclidean", description="Distance metric for KNN.")
     n_jobs: int = Field(default=-1, description="Number of parallel jobs for KNN.")
+    knn_backend: KnnBackend = Field(
+        default="auto", description="Neighbour search: exact, nndescent or auto."
+    )
+    memory: Any = Field(default=None, description="Directory or joblib.Memory for the search.")
 
     optimizer: Any | None = Field(
         default=None, description="Optimizer class (e.g. torch.optim.Adam)."

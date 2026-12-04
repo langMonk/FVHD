@@ -67,6 +67,7 @@ class FVHDRunner:
             _content_hash(X),
             model.nn,
             model.metric,
+            model.knn_backend,
             model.mutual_neighbors_epochs,
             model.mutual_helper_factor,
             model.shared_neighbors,

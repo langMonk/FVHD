@@ -4,10 +4,13 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+import numpy as np
 import torch
+from joblib import effective_n_jobs
 from torch import Tensor
 
-from .sampling import PartnerSampler
+from . import native
+from .sampling import PartnerSampler, ShiftSampler, shifted_partners
 from .stress import Kernel, stress
 
 EPS = 1e-8
@@ -19,6 +22,8 @@ RECOMPILE_LIMIT = 64
 COMPILE_AFTER = 3e8
 COMPILE_AFTER_LOADED = 1e8
 MAX_UNROLLED_SUM = 64
+NATIVE_AFTER = 1e7
+MPS_AFTER = 8e8
 
 
 @dataclass(frozen=True)
@@ -54,11 +59,19 @@ def pull(near: Tensor, weights: Tensor | None, kernel: Kernel, late: bool) -> Te
     return strength if weights is None else weights * strength
 
 
-def push(far: Tensor, targets: Tensor, c: Tensor, kernel: Kernel) -> Tensor:
+def push(far: Tensor, targets: Tensor | None, c: Tensor, kernel: Kernel) -> Tensor:
     if kernel == "cauchy":
         squared = far.square()
         return -2 * c / ((1 + squared) * (2 + squared))
-    return c * (far - targets) / far
+    return c * (far - (1 if targets is None else targets)) / far
+
+
+def chosen_partners(
+    pool: Tensor, pool_targets: Tensor, rows: Tensor, shifted: bool
+) -> tuple[Tensor, Tensor | None]:
+    if shifted:
+        return shifted_partners(pool, pool_targets, rows), None
+    return pool.index_select(0, rows), pool_targets.index_select(0, rows)
 
 
 def add_reactions(total: Tensor, pairs: Tensor, index: Tensor, per_column: bool) -> Tensor:
@@ -74,10 +87,11 @@ def pair_forces(x: Tensor, index: Tensor, strength: Callable[[Tensor], Tensor]) 
     return diffs * strength(distances)[..., None]
 
 
-def adapt(eta: Tensor, speeds: Tensor, speed: Tensor, velocity: Tensor, late: bool):
-    speeds = torch.cat([speeds[1:], speed.max().reshape(1)])
+def adapt(eta: Tensor, speeds: Tensor, top_speed: Tensor, mean_square: Tensor, late: bool):
+    """New step size from the fastest point and the mean squared speed of this epoch."""
+    speeds = torch.cat([speeds[1:], top_speed.reshape(1)])
     typical = speeds.mean()
-    spread = 10 * velocity.square().sum(-1).mean().sqrt()
+    spread = 10 * mean_square.sqrt()
     if late:
         factor = torch.full_like(eta, 1 / ETA_CHANGE)
     else:
@@ -102,9 +116,11 @@ def force_step(
     limit: bool,
     autoadapt: bool,
     per_column: bool,
+    shifted: bool = False,
 ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+    """One epoch. With `shifted`, pool, pool_targets and rows are a ShiftSampler's inputs."""
     momentum, gain, c, max_speed, damping = params.unbind()
-    partners, targets = pool.index_select(0, rows), pool_targets.index_select(0, rows)
+    partners, targets = chosen_partners(pool, pool_targets, rows, shifted)
     near = pair_forces(x, neighbors, lambda d: pull(d, weights, kernel, late))
     far = pair_forces(x, partners, lambda d: push(d, targets, c, kernel))
     reaction = add_reactions(torch.zeros_like(x), near, neighbors, per_column)
@@ -117,10 +133,24 @@ def force_step(
         velocity = velocity * (max_speed / (speed + EPS)).clamp(max=1.0)
     x = x + eta * velocity
     if autoadapt:
-        eta, speeds = adapt(eta, speeds, speed, velocity, late)
+        mean_square = velocity.square().sum(-1).mean()
+        eta, speeds = adapt(eta, speeds, speed.max(), mean_square, late)
     if limit:
         velocity = velocity * damping
     return x, velocity, eta, speeds
+
+
+def pick_device(device: str, point_epochs: float) -> str:
+    """'auto' takes CUDA if present, else MPS once it repays the time it takes to compile,
+    else the CPU."""
+    if device != "auto":
+        return device
+    if torch.cuda.is_available():
+        return "cuda"
+    mps_after = MPS_AFTER if native.numba_installed() else NATIVE_AFTER
+    if torch.backends.mps.is_available() and point_epochs >= mps_after:
+        return "mps"
+    return "cpu"
 
 
 def worth_compiling(device: torch.device, point_epochs: float) -> bool:
@@ -173,13 +203,215 @@ class Backend:
             torch.mps.synchronize()
 
 
+class NativeBackend:
+    """CPU backend that runs fvhd.native's kernel on Numba threads."""
+
+    device = torch.device("cpu")
+    index_dtype = torch.int64
+    per_column = False
+    compiled = True
+
+    def __init__(self, n_jobs: int | None = -1) -> None:
+        wanted = native.all_threads() if n_jobs == -1 else effective_n_jobs(n_jobs)
+        self.threads = min(wanted, native.thread_limit())
+        self._fallback: Backend | None = None
+        self._graphs: dict[tuple[int, int], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+        self._inverses: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+        self._buffers: tuple[np.ndarray, ...] = ()
+
+    def step(
+        self,
+        x: Tensor,
+        velocity: Tensor,
+        eta: Tensor,
+        speeds: Tensor,
+        neighbors: Tensor,
+        pool: Tensor,
+        pool_targets: Tensor,
+        rows: Tensor,
+        weights: Tensor | None,
+        params: Tensor,
+        *,
+        kernel: Kernel,
+        late: bool,
+        limit: bool,
+        autoadapt: bool,
+        shifted: bool = False,
+        may_compile: bool = False,
+    ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+        if self._fallback is not None:
+            return self._fallback.step(
+                x,
+                velocity,
+                eta,
+                speeds,
+                neighbors,
+                pool,
+                pool_targets,
+                rows,
+                weights,
+                params,
+                kernel=kernel,
+                late=late,
+                limit=limit,
+                autoadapt=autoadapt,
+                shifted=shifted,
+            )
+        try:
+            return self._step(
+                x,
+                velocity,
+                eta,
+                speeds,
+                neighbors,
+                pool,
+                pool_targets,
+                rows,
+                weights,
+                params,
+                kernel,
+                late,
+                autoadapt,
+                shifted,
+            )
+        except Exception as error:
+            warnings.warn(f"The Numba kernel failed, running without it: {error}", stacklevel=3)
+            self._fallback = Backend("cpu", compile=False)
+            return self.step(
+                x,
+                velocity,
+                eta,
+                speeds,
+                neighbors,
+                pool,
+                pool_targets,
+                rows,
+                weights,
+                params,
+                kernel=kernel,
+                late=late,
+                limit=limit,
+                autoadapt=autoadapt,
+                shifted=shifted,
+            )
+
+    def _step(
+        self,
+        x,
+        velocity,
+        eta,
+        speeds,
+        neighbors,
+        pool,
+        pool_targets,
+        rows,
+        weights,
+        params,
+        kernel,
+        late,
+        autoadapt,
+        shifted,
+    ):
+        import numba
+
+        numba.set_num_threads(self.threads)
+        positions = x.numpy()
+        out, speed, squared = self._work(positions)
+        starts, others, edge_weights = self._graph(neighbors, weights)
+        if shifted:
+            order, position = pool.numpy(), pool_targets.numpy()
+            partners, targets = np.zeros((1, 1), np.int64), np.zeros((1, 1), np.float32)
+            inverse = np.zeros((1, 2), np.int64), np.zeros((1, 1), np.int32)
+        else:
+            order = position = np.zeros(1, np.int64)
+            partners, targets = pool.numpy(), pool_targets.numpy()
+            inverse = self._inverse(pool)
+        momentum, gain, c, max_speed, damping = params.tolist()
+        native.epoch(
+            positions,
+            out,
+            velocity.numpy(),
+            starts,
+            others,
+            edge_weights,
+            kernel == "cauchy",
+            late,
+            shifted,
+            partners,
+            targets,
+            rows.numpy(),
+            *inverse,
+            order,
+            position,
+            c,
+            momentum,
+            gain,
+            max_speed,
+            damping,
+            float(eta),
+            speed,
+            squared,
+        )
+        if autoadapt:
+            top_speed = torch.tensor(speed.max())
+            eta, speeds = adapt(eta, speeds, top_speed, torch.tensor(squared.mean()), late)
+        return torch.from_numpy(out), velocity, eta, speeds
+
+    def _work(self, positions: np.ndarray) -> tuple[np.ndarray, ...]:
+        if not self._buffers or self._buffers[0].shape != positions.shape:
+            n_points = len(positions)
+            self._buffers = (
+                np.empty_like(positions),
+                np.empty_like(positions),
+                np.empty(n_points, np.float32),
+                np.empty(n_points, np.float32),
+            )
+        first, second, speed, squared = self._buffers
+        out = second if positions.ctypes.data == first.ctypes.data else first
+        return out, speed, squared
+
+    def _graph(self, neighbors: Tensor, weights: Tensor | None):
+        key = (neighbors.data_ptr(), 0 if weights is None else weights.data_ptr())
+        if key not in self._graphs:
+            edge_weights = None if weights is None else weights.numpy()
+            self._graphs[key] = native.pull_graph(neighbors.numpy(), edge_weights)
+        return self._graphs[key]
+
+    def _inverse(self, pool: Tensor) -> tuple[np.ndarray, np.ndarray]:
+        if pool.data_ptr() not in self._inverses:
+            self._inverses[pool.data_ptr()] = native.inverse_pool(pool.numpy())
+        return self._inverses[pool.data_ptr()]
+
+    def sync(self) -> None:
+        pass
+
+
+def make_backend(
+    device: str,
+    compile: bool | None,
+    point_epochs: float,
+    n_jobs: int | None = -1,
+    dims: int = 2,
+) -> "Backend | NativeBackend":
+    if torch.device(device).type != "cpu":
+        return Backend(device, compile, point_epochs)
+    wanted = compile or (compile is None and point_epochs >= NATIVE_AFTER)
+    if wanted and native.numba_installed() and dims in native.DIMENSIONS:
+        return NativeBackend(n_jobs)
+    if compile and dims not in native.DIMENSIONS:
+        warnings.warn(f"The CPU kernel embeds in 2 or 3 dimensions, not {dims}", stacklevel=3)
+    elif compile:
+        warnings.warn("compile=True on the CPU needs numba: pip install fvhd[fast]", stacklevel=3)
+    return Backend(device, compile=False)
+
+
 class Engine:
     def __init__(
         self,
-        backend: Backend,
+        backend: Backend | NativeBackend,
         positions: Tensor,
         graph: DeviceGraph,
-        sampler: PartnerSampler,
+        sampler: PartnerSampler | ShiftSampler,
         c: float,
         kernel: Kernel,
         motion: Motion,
@@ -210,21 +442,23 @@ class Engine:
         neighbors = self._neighbors(late)
         self.sampler.draw(epoch)
         eta = self.eta if self.step_sizes is None else torch.tensor(self.step_sizes(epoch))
+        pool, pool_targets, rows = self.sampler.step_inputs()
         self.x, self.velocity, eta, self.speeds = self.backend.step(
             self.x,
             self.velocity,
             eta,
             self.speeds,
             neighbors,
-            self.sampler.pool,
-            self.sampler.targets,
-            self.sampler.rows,
+            pool,
+            pool_targets,
+            rows,
             self.graph.weights,
             self.params,
             kernel=self.kernel,
             late=late,
             limit=self.limit,
             autoadapt=self.step_sizes is None,
+            shifted=self.sampler.shifted,
             may_compile=epoch in (0, self.late_start),
         )
         if self.step_sizes is None:

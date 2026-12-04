@@ -1,6 +1,8 @@
 import numpy as np
 from numpy.typing import NDArray
 
+CHUNK_ELEMENTS = 2**24
+
 
 def usable_neighbors(indexes: NDArray) -> int:
     return int((indexes != np.arange(len(indexes))[:, None]).sum(axis=1).min())
@@ -16,11 +18,14 @@ def drop_self(indexes: NDArray, k: int) -> NDArray:
 
 def mutual_mask(indexes: NDArray, helper: NDArray | None = None) -> NDArray:
     helper = indexes if helper is None else helper
-    n_points = len(indexes)
-    points = np.arange(n_points, dtype=np.int64)[:, None]
-    helper_edges = points * n_points + helper.astype(np.int64)
-    reversed_edges = indexes.astype(np.int64) * n_points + points
-    return np.isin(reversed_edges, helper_edges, kind="sort")
+    points = np.arange(len(indexes))
+    mask = np.empty(indexes.shape, dtype=bool)
+    rows_per_chunk = max(1, CHUNK_ELEMENTS // (indexes.shape[1] * helper.shape[1]))
+    for start in range(0, len(indexes), rows_per_chunk):
+        stop = start + rows_per_chunk
+        their_lists = helper[indexes[start:stop]]
+        mask[start:stop] = (their_lists == points[start:stop, None, None]).any(axis=2)
+    return mask
 
 
 def keep_mutual(indexes: NDArray, helper: NDArray | None = None) -> NDArray:

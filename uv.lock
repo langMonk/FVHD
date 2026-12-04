@@ -275,6 +275,12 @@ dependencies = [
     { name = "torch" },
 ]
 
+[package.optional-dependencies]
+fast = [
+    { name = "numba" },
+    { name = "pynndescent" },
+]
+
 [package.dev-dependencies]
 benchmark = [
     { name = "opentsne" },
@@ -295,13 +301,16 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "numba", marker = "extra == 'fast'", specifier = ">=0.60" },
     { name = "numpy", specifier = ">=2.2.2" },
     { name = "pandas", specifier = ">=2.2.3" },
     { name = "pydantic", specifier = ">=2.0.0" },
+    { name = "pynndescent", marker = "extra == 'fast'", specifier = ">=0.5.13" },
     { name = "scikit-learn", specifier = ">=1.6.1" },
     { name = "scipy", specifier = ">=1.15.0" },
     { name = "torch", specifier = ">=2.5.1" },
 ]
+provides-extras = ["fast"]
 
 [package.metadata.requires-dev]
 benchmark = [

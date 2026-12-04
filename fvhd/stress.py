@@ -13,7 +13,7 @@ def stress(
     constant_pull: bool = False,
     nn_weights: Tensor | None = None,
     kernel: Kernel = "stress",
-    rn_targets: Tensor | float = 1.0,
+    rn_targets: Tensor | float | None = 1.0,
 ) -> Tensor:
     if constant_pull:
         pull = 2 * nn_dist
@@ -26,5 +26,5 @@ def stress(
     if kernel == "cauchy":
         push = 2 * torch.log1p(1 / (1 + rn_dist.square()))
     else:
-        push = (rn_targets - rn_dist).square()
+        push = ((1.0 if rn_targets is None else rn_targets) - rn_dist).square()
     return attraction + c * push.sum()

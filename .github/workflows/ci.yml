@@ -22,7 +22,7 @@ jobs:
         with:
           enable-cache: true
       - run: uv venv --python 3.14
-      - run: uv pip install --torch-backend cpu --group dev .
+      - run: uv pip install --torch-backend cpu --group dev ".[fast]"
       - run: uv lock --check
       - run: .venv/bin/ruff check .
       - run: .venv/bin/ruff format --check .
@@ -36,5 +36,5 @@ jobs:
         with:
           enable-cache: true
       - run: uv venv --python 3.14
-      - run: uv pip install --torch-backend cpu --group dev .
+      - run: uv pip install --torch-backend cpu --group dev ".[fast]"
       - run: .venv/bin/pytest -q

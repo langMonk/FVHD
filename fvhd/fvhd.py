@@ -4,25 +4,38 @@ from typing import Any
 import numpy as np
 import torch
 from sklearn.base import BaseEstimator
-from sklearn.neighbors import NearestNeighbors
 from sklearn.utils import check_random_state
-from sklearn.utils.validation import validate_data
+from sklearn.utils.validation import check_memory, validate_data
 from torch import Tensor
 from torch.optim import Optimizer
 
 from .config import FVHDConfig, RandomTargets, Schedule
-from .engine import Backend, DeviceGraph, Engine, Motion, pair_distances
+from .engine import (
+    Backend,
+    DeviceGraph,
+    Engine,
+    Motion,
+    NativeBackend,
+    make_backend,
+    pair_distances,
+    pick_device,
+)
 from .initialization import Init, initial_positions
 from .knn import (
+    KnnBackend,
     drop_self,
     keep_mutual,
     largest_component_share,
+    nearest_neighbors,
+    resolve_backend,
     shared_neighbor_weights,
     smallest_connected_k,
     usable_neighbors,
 )
+from .knn.ordering import REORDER_AFTER, Relabelling
 from .sampling import (
     PartnerSampler,
+    ShiftSampler,
     device_generator,
     original_distances,
     random_partners,
@@ -88,6 +101,8 @@ class FVHD(BaseEstimator):
         kernel: Kernel = "stress",
         rn_targets: RandomTargets = "distance",
         compile: bool | None = None,
+        knn_backend: KnnBackend = "auto",
+        memory: Any = None,
     ) -> None:
         """
         Initialize FVHD.
@@ -103,7 +118,8 @@ class FVHD(BaseEstimator):
             optimizer_kwargs (Dict[str, Any]): Arguments for the optimizer.
             epochs (int): Number of optimization epochs.
             eta (float): Initial learning rate.
-            device (str): Computation device ('cpu', 'cuda', 'mps').
+            device (str): 'cpu', 'cuda', 'mps', or 'auto' for CUDA if present, else MPS for
+                large fits, else the CPU. The fitted `device_` holds the choice.
             autoadapt (Optional[bool]): Deprecated, use schedule.
             velocity_limit (bool): Enable velocity limiting.
             verbose (bool): Print progress messages.
@@ -114,7 +130,8 @@ class FVHD(BaseEstimator):
                 overlap of both points' nearest neighbors, this many each plus the point
                 itself; None turns it off.
             metric (str): Distance metric for KNN.
-            n_jobs (int): Parallel jobs for KNN search.
+            n_jobs (int): Threads for the neighbour search and the CPU kernel; -1 uses all
+                cores (the performance cores for the kernel on Apple silicon).
             config (Optional[FVHDConfig]): Configuration object.
             schedule (str): Step size over time: 'linear', 'cosine', 'constant' or 'autoadapt'.
             init (str | np.ndarray): 'pca', 'random' or an array of shape (N, n_components).
@@ -124,9 +141,12 @@ class FVHD(BaseEstimator):
             kernel (str): Force law along the edges: 'stress' or the heavy-tailed 'cauchy'.
             rn_targets (str): Target distance of random pairs: 'distance' scales their
                 distance in X to a mean of 1, 'unit' uses 1. Ignored with kernel='cauchy'.
-            compile (Optional[bool]): Compile the step with torch.compile. None compiles on
-                MPS when the fit is large enough to repay the compilation. Ignored with an
-                optimizer.
+            compile (Optional[bool]): Run a compiled step: the Numba kernel on the CPU,
+                torch.compile on a GPU. None decides by the device and the size of the fit.
+                Ignored with an optimizer.
+            knn_backend (str): Neighbour search: 'exact', 'nndescent' (approximate, needs
+                pynndescent) or 'auto', which picks nndescent above 100,000 points.
+            memory (str | joblib.Memory | None): Where to cache the neighbour search.
         """
         self.n_components = n_components
         self.nn = nn
@@ -145,6 +165,8 @@ class FVHD(BaseEstimator):
         self.kernel = kernel
         self.rn_targets = rn_targets
         self.compile = compile
+        self.knn_backend = knn_backend
+        self.memory = memory
         self.velocity_limit = velocity_limit
         self.verbose = verbose
         self.mutual_neighbors_epochs = mutual_neighbors_epochs
@@ -220,11 +242,24 @@ class FVHD(BaseEstimator):
         X_np = self._validated_data(X, nn_idx, config)
 
         nn_idx, mutual_idx, nn_weights = self._compute_graphs(X_np, nn_idx, mutual_idx, nn_weights)
-        engine = self._engine(config, X_np, nn_idx, mutual_idx, nn_weights, rn_idx)
+        init = self.init
+        relabelling = Relabelling(nn_idx) if len(nn_idx) >= REORDER_AFTER else None
+        if relabelling is not None:
+            rows, graph = relabelling.rows, relabelling.graph
+            X_np = None if X_np is None else rows(X_np)
+            nn_idx = graph(nn_idx)
+            mutual_idx = None if mutual_idx is None else graph(mutual_idx)
+            nn_weights = None if nn_weights is None else rows(nn_weights)
+            rn_idx = None if rn_idx is None else graph(rn_idx)
+            if not isinstance(init, str) and len(init) == len(nn_idx):
+                init = rows(init)
+
+        engine = self._engine(config, X_np, nn_idx, mutual_idx, nn_weights, rn_idx, init)
         if self.optimizer is None:
-            self.embedding_ = self._force_directed_method(engine)
+            embedding = self._force_directed_method(engine)
         else:
-            self.embedding_ = self._optimizer_method(engine)
+            embedding = self._optimizer_method(engine)
+        self.embedding_ = embedding if relabelling is None else relabelling.restore(embedding)
         return self.embedding_
 
     def _engine(
@@ -235,14 +270,15 @@ class FVHD(BaseEstimator):
         mutual_idx: np.ndarray | None,
         nn_weights: np.ndarray | None,
         rn_idx: np.ndarray | None,
+        init: Init | np.ndarray,
     ) -> Engine:
         generator = _torch_generator(self.random_state)
         n_points = len(nn_idx)
         compile = False if self.optimizer is not None else self.compile
-        backend = Backend(self.device, compile, n_points * self.epochs)
-        positions = initial_positions(
-            X, self.init, self.n_components, self.device, generator, n_points
-        )
+        point_epochs = n_points * self.epochs
+        self.device_ = pick_device(self.device, point_epochs)
+        backend = make_backend(self.device_, compile, point_epochs, self.n_jobs, self.n_components)
+        positions = initial_positions(X, init, self.n_components, self.device_, generator, n_points)
         late_start = self._late_start()
         late_idx = mutual_idx if late_start is not None else None
         max_speed = self._max_velocity if self.velocity_limit else None
@@ -289,7 +325,7 @@ class FVHD(BaseEstimator):
         nn_idx: np.ndarray,
         late_idx: np.ndarray | None,
         nn_weights: np.ndarray | None,
-        backend: Backend,
+        backend: Backend | NativeBackend,
     ) -> DeviceGraph:
         def columns(array: np.ndarray, dtype: torch.dtype) -> Tensor:
             rows = np.ascontiguousarray(array[:, : self.nn].T)
@@ -307,9 +343,9 @@ class FVHD(BaseEstimator):
         X: np.ndarray | None,
         rn_idx: np.ndarray | None,
         n_points: int,
-        backend: Backend,
+        backend: Backend | NativeBackend,
         generator: torch.Generator | None,
-    ) -> PartnerSampler:
+    ) -> PartnerSampler | ShiftSampler:
         device, dtype = backend.device, backend.index_dtype
         every = 0 if self.optimizer is not None else self.rn_resample_every
         draws = device_generator(generator, device.type)
@@ -319,7 +355,7 @@ class FVHD(BaseEstimator):
                 partners.to(device, dtype), self._targets(config, X, partners, device)
             )
         if not config.graded_targets:
-            return PartnerSampler.random(n_points, self.rn, every, device, dtype, draws)
+            return ShiftSampler.random(n_points, self.rn, every, device, dtype, generator, draws)
         size = max(self._pool_size, self.rn) if every else self.rn
         partners = random_partners(n_points, size, generator=generator)
         targets = self._targets(config, X, partners, device)
@@ -377,8 +413,11 @@ class FVHD(BaseEstimator):
         )
 
     def _nearest_neighbors(self, X: np.ndarray, k: int) -> np.ndarray:
-        search = NearestNeighbors(n_neighbors=k, metric=self.metric, n_jobs=self.n_jobs)
-        return search.fit(X).kneighbors(return_distance=False)
+        backend = resolve_backend(self.knn_backend, len(X), self.metric)
+        seeded = backend == "nndescent" and isinstance(self.random_state, int)
+        search = check_memory(self.memory).cache(nearest_neighbors, ignore=["n_jobs"])
+        seed = self.random_state if seeded else None
+        return search(X, k, self.metric, backend, self.n_jobs, seed)[0]
 
     def _optimizer_method(self, engine: Engine) -> np.ndarray:
         if not isinstance(self.optimizer, type):
