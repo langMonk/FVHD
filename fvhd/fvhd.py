@@ -141,9 +141,9 @@ class FVHD(BaseEstimator):
             kernel (str): Force law along the edges: 'stress' or the heavy-tailed 'cauchy'.
             rn_targets (str): Target distance of random pairs: 'distance' scales their
                 distance in X to a mean of 1, 'unit' uses 1. Ignored with kernel='cauchy'.
-            compile (Optional[bool]): Compile the step with torch.compile. None compiles on
-                MPS when the fit is large enough to repay the compilation. Ignored with an
-                optimizer.
+            compile (Optional[bool]): Run a compiled step: the Numba kernel on the CPU,
+                torch.compile on a GPU. None decides by the device and the size of the fit.
+                Ignored with an optimizer.
             knn_backend (str): Neighbour search: 'exact', 'nndescent' (approximate, needs
                 pynndescent) or 'auto', which picks nndescent above 100,000 points.
             memory (str | joblib.Memory | None): Where to cache the neighbour search.

@@ -104,3 +104,11 @@ def test_the_kernel_runs_on_n_jobs_threads():
 
     assert backend.threads == numba.get_num_threads() == 2
     assert NativeBackend(n_jobs=-1).threads == min(native.all_threads(), native.thread_limit())
+
+
+def test_the_thread_count_does_not_change_the_embedding():
+    def fit(n_jobs):
+        model = FVHD(epochs=30, compile=True, n_jobs=n_jobs, verbose=False, random_state=0)
+        return model.fit_transform(X)
+
+    np.testing.assert_array_equal(fit(1), fit(4))
