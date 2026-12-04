@@ -1,0 +1,97 @@
+{
+ "meta": {
+  "fvhd": "0.2.0",
+  "commit": "83c9f4db6259e66fab4559c4fc54d314b9a145aa",
+  "dirty": false,
+  "python": "3.14.5",
+  "torch": "2.10.0",
+  "platform": "Darwin arm64",
+  "baselines": {
+   "umap-learn": "0.6.0",
+   "openTSNE": "1.0.4",
+   "pacmap": "0.9.1",
+   "trimap": null
+  }
+ },
+ "settings": {
+  "device": "mps",
+  "seeds": 1,
+  "max_samples": 1000000,
+  "pca": 50,
+  "anchors": 1000
+ },
+ "runs": [
+  {
+   "dataset": "emnist-byclass",
+   "n": 814255,
+   "dims": 50,
+   "method": "fvhd",
+   "seed": 0,
+   "graph_s": 5.067,
+   "embed_s": 5.614,
+   "scores": {
+    "cf2": 0.73448,
+    "cf10": 0.72264,
+    "cf100": 0.70447,
+    "cf": 0.71163,
+    "auc_rnx": 0.20357,
+    "qnx15": 0.1586,
+    "trust15": 0.96119,
+    "cont15": 0.98345,
+    "trust50": 0.95468,
+    "cont50": 0.97442,
+    "auc_gnn": 0.06085,
+    "triplet": 0.63408,
+    "spearman": 0.39094
+   }
+  },
+  {
+   "dataset": "emnist-byclass",
+   "n": 814255,
+   "dims": 50,
+   "method": "umap",
+   "seed": 0,
+   "graph_s": null,
+   "embed_s": 84.72,
+   "scores": {
+    "cf2": 0.67998,
+    "cf10": 0.67967,
+    "cf100": 0.67777,
+    "cf": 0.67872,
+    "auc_rnx": 0.17996,
+    "qnx15": 0.05247,
+    "trust15": 0.96072,
+    "cont15": 0.98605,
+    "trust50": 0.96041,
+    "cont50": 0.97766,
+    "auc_gnn": 0.0419,
+    "triplet": 0.58389,
+    "spearman": 0.22349
+   }
+  },
+  {
+   "dataset": "emnist-byclass",
+   "n": 814255,
+   "dims": 50,
+   "method": "opentsne",
+   "seed": 0,
+   "graph_s": null,
+   "embed_s": 433.063,
+   "scores": {
+    "cf2": 0.7414,
+    "cf10": 0.73411,
+    "cf100": 0.72056,
+    "cf": 0.72646,
+    "auc_rnx": 0.25767,
+    "qnx15": 0.20593,
+    "trust15": 0.99518,
+    "cont15": 0.98561,
+    "trust50": 0.99416,
+    "cont50": 0.97816,
+    "auc_gnn": 0.06089,
+    "triplet": 0.59527,
+    "spearman": 0.26044
+   }
+  }
+ ]
+}

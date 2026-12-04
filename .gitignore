@@ -3,6 +3,7 @@ __pycache__/
 *.py[cod]
 *$py.class
 *.png
+!benchmarks/results/*.png
 
 # C extensions
 *.so

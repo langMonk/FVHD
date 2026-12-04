@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from pathlib import Path
 
 import matplotlib
@@ -6,9 +7,11 @@ matplotlib.use("Agg")
 
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib import patheffects
 from matplotlib.colors import LinearSegmentedColormap
 from numpy.typing import NDArray
 
+from .datasets import Dataset
 from .metrics import Evaluation
 
 SURFACE, INK, MUTED, BACKDROP = "#fcfcfb", "#0b0b0b", "#52514e", "#d9d8d4"
@@ -22,6 +25,7 @@ SERIES_COLORS = (
     "#6250d6",
     "#e34948",
 )
+CLASS_COLORS = (*SERIES_COLORS, "#8c5a2b", "#58616a")
 BLUES = LinearSegmentedColormap.from_list("blues", ["#cde2fb", "#6da7ec", "#256abf", "#0d366b"])
 MAX_PANELS = 12
 
@@ -77,6 +81,58 @@ def embedding(path: Path, title: str, points: NDArray, labels: NDArray | None) -
         axis.spines[:].set_visible(False)
     figure.suptitle(caption, fontsize=11)
     figure.savefig(path, dpi=130)
+    plt.close(figure)
+
+
+@dataclass
+class Panel:
+    title: str
+    caption: str
+    points: NDArray
+
+
+def _classes_with_labels(axis, points: NDArray, data: Dataset) -> None:
+    labels = np.zeros(len(points), dtype=int) if data.labels is None else data.labels
+    colors = np.asarray(CLASS_COLORS)[labels % len(CLASS_COLORS)]
+    size = float(np.clip(15_000 / len(points), 0.15, 8))
+    axis.scatter(*points[:, :2].T, s=size, c=colors, linewidths=0, rasterized=True)
+    if data.labels is None:
+        return
+    classes = np.unique(labels)
+    halo = [patheffects.withStroke(linewidth=2.5, foreground=SURFACE)]
+    for label in classes:
+        x, y = np.median(points[labels == label, :2], axis=0)
+        text = data.classes[label] if data.classes else str(label)
+        fontsize = 9 if len(classes) <= MAX_PANELS else 6.5
+        axis.annotate(
+            text,
+            (x, y),
+            xytext=(0, fontsize),
+            textcoords="offset points",
+            ha="center",
+            va="bottom",
+            fontsize=fontsize,
+            path_effects=halo,
+        )
+
+
+def gallery(path: Path, rows: list[tuple[Dataset, str, list[Panel]]]) -> None:
+    columns = max(len(panels) for *_, panels in rows)
+    figure, axes = plt.subplots(
+        len(rows), columns, figsize=(3.6 * columns, 3.75 * len(rows)), layout="constrained"
+    )
+    axes = np.asarray(axes).reshape(len(rows), columns)
+    for row_axes, (data, row_title, panels) in zip(axes, rows, strict=True):
+        for axis, panel in zip(row_axes, panels, strict=False):
+            _classes_with_labels(axis, panel.points, data)
+            axis.set_title(panel.title, fontsize=11)
+            axis.set_xlabel(panel.caption, fontsize=8.5)
+            axis.set(xticks=[], yticks=[], aspect="equal")
+            axis.spines[:].set_visible(False)
+        row_axes[0].set_ylabel(row_title, fontsize=10, color=INK)
+        for axis in row_axes[len(panels) :]:
+            axis.set_visible(False)
+    figure.savefig(path, dpi=150)
     plt.close(figure)
 
 
