@@ -14,9 +14,10 @@ class Dataset:
     name: str
     X: NDArray
     labels: NDArray | None
+    classes: list[str] | None = None
 
 
-def _images(name: str, root: Path, download: bool) -> tuple[NDArray, NDArray]:
+def _images(name: str, root: Path, download: bool) -> tuple[NDArray, NDArray, list[str]]:
     from torchvision import datasets
 
     kwargs = {"split": "balanced"} if name == "emnist" else {}
@@ -27,7 +28,8 @@ def _images(name: str, root: Path, download: bool) -> tuple[NDArray, NDArray]:
         raise FileNotFoundError(
             f"{name} not found under {root / name}. Pass --data-root, or --download to fetch it."
         ) from error
-    return data.data.numpy().reshape(len(data.data), -1) / 255.0, data.targets.numpy()
+    X = data.data.numpy().reshape(len(data.data), -1) / 255.0
+    return X, data.targets.numpy(), [name.split(" - ")[0] for name in data.classes]
 
 
 def _digits() -> tuple[NDArray, NDArray]:
@@ -67,8 +69,9 @@ def load(
     pca: int = 50,
     download: bool = False,
 ) -> Dataset:
+    classes = None
     if name in IMAGE_DATASETS:
-        X, labels = _images(name, root, download)
+        X, labels, classes = _images(name, root, download)
     elif name in GENERATED:
         X, labels = GENERATED[name]()
     elif name.startswith("npz:"):
@@ -84,4 +87,4 @@ def load(
 
     if pca and X.shape[1] > pca:
         X = PCA(n_components=pca, random_state=0).fit_transform(X)
-    return Dataset(name, np.ascontiguousarray(X, dtype=np.float32), labels)
+    return Dataset(name, np.ascontiguousarray(X, dtype=np.float32), labels, classes)

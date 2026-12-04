@@ -8,6 +8,7 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import torch
 
 from . import datasets, methods, report, speed
@@ -70,6 +71,36 @@ def _plot(out: Path, data: datasets.Dataset, first: dict[str, tuple[Evaluation, 
     plots.curves(out / f"{data.name}_curves.png", data.name, evaluations)
 
 
+def _caption(runs: list[dict[str, Any]]) -> str:
+    good = [run for run in runs if "error" not in run]
+    if not good:
+        return "failed"
+    seconds = np.median([(run["graph_s"] or 0) + run["embed_s"] for run in good])
+    caption = f"{seconds:.1f} s"
+    if "cf10" in good[0]["scores"]:
+        caption += f", cf10 {np.mean([run['scores']['cf10'] for run in good]):.3f}"
+    return caption
+
+
+def _gallery_row(
+    data: datasets.Dataset,
+    chosen: list[methods.Method],
+    runs: list[dict[str, Any]],
+    first: dict[str, tuple[Evaluation, Any]],
+):
+    from . import plots
+
+    panels = []
+    for method in chosen:
+        if method.label in first:
+            own = [
+                run for run in runs if run["dataset"] == data.name and run["method"] == method.label
+            ]
+            panels.append(plots.Panel(method.title, _caption(own), first[method.label][1]))
+    title = datasets.IMAGE_DATASETS.get(data.name, data.name)
+    return data, f"{title}, {data.X.shape[0]:,} points", panels
+
+
 def run(args: argparse.Namespace) -> int:
     device = _auto_device() if args.device == "auto" else args.device
     chosen = [methods.parse(spec) for spec in args.methods]
@@ -83,6 +114,7 @@ def run(args: argparse.Namespace) -> int:
     result: dict[str, Any] = {"meta": _metadata(), "settings": settings, "runs": []}
     args.out.parent.mkdir(parents=True, exist_ok=True)
     failures = 0
+    gallery_rows = []
 
     for name in args.datasets:
         data = datasets.load(name, args.data_root, args.max_samples, args.pca, args.download)
@@ -117,6 +149,14 @@ def run(args: argparse.Namespace) -> int:
                 args.out.write_text(json.dumps(result, indent=1) + "\n")
         if args.plots and first:
             _plot(args.plots, data, first)
+        if args.gallery and first:
+            gallery_rows.append(_gallery_row(data, chosen, result["runs"], first))
+
+    if gallery_rows:
+        from . import plots
+
+        args.gallery.parent.mkdir(parents=True, exist_ok=True)
+        plots.gallery(args.gallery, gallery_rows)
 
     table = report.markdown([args.out])
     args.out.with_suffix(".md").write_text(table)
@@ -143,7 +183,7 @@ def time_epochs(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m benchmarks",
-        description="Measure embedding quality and speed. See benchmarks/README.md.",
+        description="Measure embedding quality and speed. See wiki/Benchmarks.md.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
 
@@ -158,6 +198,7 @@ def main(argv: list[str] | None = None) -> int:
     runner.add_argument("--data-root", type=Path, default=ROOT)
     runner.add_argument("--download", action="store_true", help="fetch missing image datasets")
     runner.add_argument("--plots", type=Path, help="folder for PNG plots of the first seed")
+    runner.add_argument("--gallery", type=Path, help="PNG of all embeddings side by side")
     runner.add_argument("--out", type=Path, default=Path("benchmark-results/latest.json"))
 
     reporter = commands.add_parser("report", help="print tables for one or more result files")

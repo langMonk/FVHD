@@ -81,7 +81,7 @@ def test_cli_writes_results_and_compares_files(tmp_path, capsys):
     out = tmp_path / "old.json"
     arguments = ["run", "--datasets", "digits", "--max-samples", "300", "--device", "cpu"]
     arguments += ["--methods", "fvhd:epochs=20", "pca", "--seeds", "2", "--out", str(out)]
-    arguments += ["--plots", str(tmp_path / "plots")]
+    arguments += ["--plots", str(tmp_path / "plots"), "--gallery", str(tmp_path / "gallery.png")]
 
     assert main(arguments) == 0
     result = json.loads(out.read_text())
@@ -89,6 +89,7 @@ def test_cli_writes_results_and_compares_files(tmp_path, capsys):
     assert result["settings"]["device"] == "cpu"
     assert "`fvhd:epochs=20` | 2 |" in out.with_suffix(".md").read_text()
     assert len(list((tmp_path / "plots").glob("*.png"))) == 4
+    assert (tmp_path / "gallery.png").stat().st_size > 0
 
     new = tmp_path / "new.json"
     new.write_text(out.read_text())

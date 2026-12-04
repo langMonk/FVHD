@@ -14,6 +14,14 @@ from sklearn.neighbors import NearestNeighbors
 from fvhd import FVHD
 
 TRIMAP_EXTRA_NEIGHBORS = 50
+TITLES = {
+    "fvhd": "FVHD",
+    "pca": "PCA",
+    "umap": "UMAP",
+    "opentsne": "t-SNE (openTSNE)",
+    "pacmap": "PaCMAP",
+    "trimap": "TriMap",
+}
 
 
 @dataclass
@@ -26,6 +34,10 @@ class Method:
         if not self.options:
             return self.name
         return f"{self.name}:" + ",".join(f"{k}={v}" for k, v in self.options.items())
+
+    @property
+    def title(self) -> str:
+        return self.label.replace(self.name, TITLES[self.name], 1)
 
 
 @dataclass
