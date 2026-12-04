@@ -10,7 +10,15 @@ from torch import Tensor
 from torch.optim import Optimizer
 
 from .config import FVHDConfig, RandomTargets, Schedule
-from .engine import Backend, DeviceGraph, Engine, Motion, pair_distances
+from .engine import (
+    Backend,
+    DeviceGraph,
+    Engine,
+    Motion,
+    NativeBackend,
+    make_backend,
+    pair_distances,
+)
 from .initialization import Init, initial_positions
 from .knn import (
     KnnBackend,
@@ -119,7 +127,8 @@ class FVHD(BaseEstimator):
                 overlap of both points' nearest neighbors, this many each plus the point
                 itself; None turns it off.
             metric (str): Distance metric for KNN.
-            n_jobs (int): Parallel jobs for KNN search.
+            n_jobs (int): Threads for the neighbour search and the CPU kernel; -1 uses all
+                cores (the performance cores for the kernel on Apple silicon).
             config (Optional[FVHDConfig]): Configuration object.
             schedule (str): Step size over time: 'linear', 'cosine', 'constant' or 'autoadapt'.
             init (str | np.ndarray): 'pca', 'random' or an array of shape (N, n_components).
@@ -249,7 +258,8 @@ class FVHD(BaseEstimator):
         generator = _torch_generator(self.random_state)
         n_points = len(nn_idx)
         compile = False if self.optimizer is not None else self.compile
-        backend = Backend(self.device, compile, n_points * self.epochs)
+        point_epochs = n_points * self.epochs
+        backend = make_backend(self.device, compile, point_epochs, self.n_jobs, self.n_components)
         positions = initial_positions(
             X, self.init, self.n_components, self.device, generator, n_points
         )
@@ -299,7 +309,7 @@ class FVHD(BaseEstimator):
         nn_idx: np.ndarray,
         late_idx: np.ndarray | None,
         nn_weights: np.ndarray | None,
-        backend: Backend,
+        backend: Backend | NativeBackend,
     ) -> DeviceGraph:
         def columns(array: np.ndarray, dtype: torch.dtype) -> Tensor:
             rows = np.ascontiguousarray(array[:, : self.nn].T)
@@ -317,7 +327,7 @@ class FVHD(BaseEstimator):
         X: np.ndarray | None,
         rn_idx: np.ndarray | None,
         n_points: int,
-        backend: Backend,
+        backend: Backend | NativeBackend,
         generator: torch.Generator | None,
     ) -> PartnerSampler | ShiftSampler:
         device, dtype = backend.device, backend.index_dtype
