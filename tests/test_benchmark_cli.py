@@ -119,3 +119,15 @@ def test_installed_baselines_are_not_silently_broken(name, module):
     embedding = methods.run(methods.parse(name), data.X, 0, "cpu").embedding
 
     assert Evaluator(data.X, data.labels)(embedding).scores["cf10"] > 0.9
+
+
+def test_speed_writes_a_row_per_size_and_setting(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr("benchmarks.speed.WARM_POINTS", 300)
+    out = tmp_path / "speed.json"
+    arguments = ["speed", "--device", "cpu", "--points", "400", "--repeats", "1"]
+    main([*arguments, "--options", "rn_targets=unit", "--out", str(out)])
+
+    rows = json.loads(out.read_text())["rows"]
+    assert [row["compile"] for row in rows] == [False, True]
+    assert all(row["options"] == {"rn_targets": "unit"} and row["main_ms"] > 0 for row in rows)
+    assert "| cpu | 400 | False |" in capsys.readouterr().out

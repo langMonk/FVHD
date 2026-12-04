@@ -54,6 +54,21 @@ uv sync --group benchmark                            # UMAP, openTSNE, PaCMAP
 uv sync --group benchmark --group benchmark-trimap   # TriMap too; needs a C++ compiler
 ```
 
+## Time epochs on a device
+
+```bash
+uv run python -m benchmarks speed --device cuda --points 60000 1000000 10000000 --out benchmark-results/cuda.json
+```
+
+This fits random graphs of the given sizes (`nn=8`, 16 random features) and prints a table with one row per size and `--compile` setting (`off`, `on` or both):
+
+- `Setup [s]`: a 2-epoch fit without compiling, which is mostly the PCA start and the random-pair targets
+- `Compile [s]`: how much longer the same fit takes compiled, after a small compiled fit has loaded the compiler
+- `Main [ms]`, `Late [ms]`: milliseconds per epoch of each phase, from the difference between fits of 100 and 600 epochs, median over `--repeats`
+- `Peak [MiB]`: the most device memory held during a 30-epoch fit with both phases. On CUDA it comes from `torch.cuda.max_memory_allocated`. On MPS it is read after every operation, so it is left out for compiled fits, which run few operations
+
+Random graphs have no locality, so they show the slowest case. Real neighbour graphs gain from the point order that fits of 100,000 points or more use; see the [README](../README.md#devices-and-speed). FVHD options go after `--options`, for example `--options rn_targets=unit`.
+
 ## Metrics
 
 All are "higher is better".
