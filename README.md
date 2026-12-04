@@ -4,8 +4,8 @@ FVHD is a Python library for efficient visualization of high-dimensional data us
 
 ## Features
 
-- Fast neighbor search using scikit-learn's NearestNeighbors
-- Force-directed graph layout optimization
+- Exact neighbour search with scikit-learn, and approximate search with PyNNDescent for large data
+- Force-directed graph layout optimization, on a parallel CPU kernel or a compiled GPU step
 - Support for both optimizer-based and force-directed methods
 - Automatic parameter adaptation
 - Efficient binary graph storage format
@@ -28,6 +28,8 @@ FVHD requires Python 3.11+. We recommend using [uv](https://docs.astral.sh/uv/) 
     ```bash
     uv run python your_script.py
     ```
+
+For large data, install the `fast` extra: `pip install "fvhd[fast]"`, or `uv sync --extra fast`. It adds [Numba](https://numba.pydata.org/) for the parallel CPU kernel and [PyNNDescent](https://github.com/lmcinnes/pynndescent) for approximate neighbour search. Without it FVHD works the same, only slower on large data.
 
 ## Quick Start
 
@@ -73,6 +75,8 @@ The late phase raises class purity a lot but lowers global structure. With the d
 FVHD pulls each random pair toward a target distance. In the published method every target is 1, so the layout of the clusters does not depend on how far apart they are in `X`, and much of the global structure is lost. With `rn_targets="distance"`, the default, the target is the pair's distance in `X` divided by the mean distance of random pairs, so the targets still average 1. The neighbour graph stays binary.
 
 Each point gets a pool of 32 random partners when the fit starts, and their distances are computed once. Every epoch draws `rn` columns of the pool, so the pairs still change each epoch at the cost of selecting two columns. The pool takes 256 bytes per point. Partners passed as `rn_idx`, or drawn once with `rn_resample_every=0`, get their distances directly.
+
+With `rn_targets="unit"` or `kernel="cauchy"` the pairs need no distances, so there is no pool. The points are put in a random cyclic order once, and each epoch pairs every point with the points `s` places ahead of it and behind it, for `rn` evenly spaced shifts `s` from a random start. So every point has exactly `rn` partners in each direction, and no random index array is drawn or stored.
 
 The default `c` rises from 0.1 to 2 with these targets, as the sweep below favours. In the benchmark (5 seeds), from `rn_targets="unit"` with `c=0.1` to the defaults:
 
@@ -168,8 +172,11 @@ embeddings = fvhd.fit_transform(X)
 - `epochs`: Number of optimization epochs (default: 2000)
 - `init`: Initial embedding: `"pca"` (default), `"random"` or an array of shape `(N, n_components)`
 - `random_state`: Seed for the start and the random neighbours (default: `None`, which follows `torch.manual_seed`)
-- `device`: Computation device ("cpu", "cuda", "mps")
-- `compile`: Compile the force step with `torch.compile` (default: `None`, which compiles on `"mps"` when the fit is long enough to repay it). Ignored with an `optimizer`. See [Devices and speed](#devices-and-speed)
+- `device`: `"cpu"` (default), `"cuda"`, `"mps"`, or `"auto"`, which picks one by the hardware and the size of the fit and records it in `device_`. See [Devices and speed](#devices-and-speed)
+- `compile`: Run a compiled step: the Numba kernel on the CPU, `torch.compile` on a GPU (default: `None`, which decides by the device and the size of the fit). Ignored with an `optimizer`
+- `n_jobs`: Threads for the neighbour search and the CPU kernel (default: -1, all cores; the kernel uses only the performance cores of Apple silicon)
+- `knn_backend`: Neighbour search: `"auto"` (default), `"exact"` or `"nndescent"`. See [Neighbour search](#neighbour-search)
+- `memory`: Folder or `joblib.Memory` that caches the neighbour search between fits (default: `None`)
 - `autoadapt`: Deprecated; `True` selects `schedule="autoadapt"` and `False` selects `schedule="constant"`
 - `velocity_limit`: Enable velocity limiting for stability
 - `mutual_neighbors_epochs`: Length of the late phase, in epochs (default: 300; `None` turns it off). Ignored with an `optimizer`
@@ -212,26 +219,91 @@ The defaults were picked on MNIST, EMNIST, a 2D grid and a torus. With distance 
 
 Fitting warns if the largest connected part of the neighbour graph holds less than 90% of the points. Parts that are not connected are placed arbitrarily relative to each other, so a larger `nn` usually helps. The smallest `nn` that connects the graph is a lower limit, not a good default: on the same data it gave lower class purity for the images and lower `AUC R_NX` for the grid and torus than `nn=8`.
 
+## Neighbour search
+
+`knn_backend="auto"` searches exactly, with scikit-learn, up to 100,000 points, and approximately above that, with PyNNDescent, when the `fast` extra is installed and supports the `metric`. Without it a large search warns and stays exact. `"exact"` and `"nndescent"` choose one.
+
+PyNNDescent searches at least 30 neighbours, since fewer lower its recall, and rows it leaves short are searched exactly. With an integer `random_state` its graph repeats. Its first use compiles its code, which then stays cached on disk.
+
+On the 814,255 images of EMNIST ByClass, reduced to 50 dimensions, the approximate graph took 5.5 s instead of 158 s and found 99.9% of the 8 nearest exact neighbours and 99.8% of the 32 nearest. `cf10` of the embedding was 0.723 with either.
+
+A graph can be far less exact than that before the embedding suffers. With a share of the 32 exact neighbours of each point replaced by random points (60,000 points, 3 seeds), `cf10` was:
+
+| Recall | 1.00 | 0.99 | 0.95 | 0.90 | 0.80 |
+|---|---|---|---|---|---|
+| MNIST | 0.964 | 0.964 | 0.962 | 0.959 | 0.949 |
+| EMNIST | 0.672 | 0.671 | 0.665 | 0.659 | 0.642 |
+
+Replacing them by the next nearest points instead gave the same within 0.007.
+
+The search costs most in many dimensions, so reduce them first. `FVHD` can be the last step of a pipeline:
+
+```python
+from sklearn.decomposition import PCA
+from sklearn.pipeline import make_pipeline
+
+embedding = make_pipeline(PCA(50), FVHD()).fit_transform(X)
+```
+
+To search once for several fits of the same data, pass `memory`, a folder or a `joblib.Memory`, as in scikit-learn's pipelines. The cache is keyed on the data and on the search settings:
+
+```python
+fvhd = FVHD(memory="fvhd-cache")
+```
+
 ## Devices and speed
 
 After the neighbour search the fit runs on `device`. Only the graph, the start and the random pairs are copied there, and nothing is read back until the end, except the stress that `verbose` prints every 100 epochs.
 
-`compile` fuses each epoch into a few GPU kernels with `torch.compile`. The first fit in a process spends about 1.7 s on it, mostly importing the compiler, and each new data size or setting about 0.6 s more. So `compile=None` turns it on for `"mps"` only when points × epochs is at least 3 × 10⁸, for example 150,000 points over 2,000 epochs, or 10⁸ once the compiler is loaded (`torchvision` loads it, for example). Pass `compile=True` when fitting many times in one process. If compiling fails, the fit warns and runs without it. It is off by default on `"cuda"`, where it is untested, and on the CPU, where it failed to build on macOS.
+`device="auto"` takes CUDA when there is a GPU. Otherwise it takes MPS for fits of at least 8 × 10⁸ points × epochs, such as 400,000 points over 2,000 epochs, where the GPU repays the time it takes to compile, and the CPU for smaller fits. Without the `fast` extra the CPU is slower, and MPS takes over from 10⁷. The default stays `"cpu"`, where the same `random_state` gives the same embedding. The fitted `device_` holds the choice.
 
-Milliseconds per epoch on an Apple M4 Max with the defaults (`nn=8`, `rn=2`, distance targets), from the difference between fits of 100 and 600 epochs:
+### CPU
 
-| Device | Points | `compile=False` | `compile=True` |
-|---|---|---|---|
-| `mps` | 60,000 | 0.67 | 0.094 |
-| `mps` | 1,000,000 | 5.7 | 1.8 |
-| `cpu` | 60,000 | 2.3 | – |
-| `cpu` | 1,000,000 | 18 | – |
+With the `fast` extra the CPU runs a parallel Numba kernel. Each thread computes the forces on its own points from a list of the edges each point takes part in, so no two threads write to the same point. `compile=None` uses it from 10⁷ points × epochs, such as 5,000 points over 2,000 epochs, where it overtakes PyTorch. It embeds in 2 or 3 dimensions; other `n_components` use PyTorch. Its first use after installing compiles it in about 1.3 s, and later processes load it from a cache. The same `random_state` gives the same embedding with any number of threads.
 
-Compiled epochs of the late phase take up to a third longer. A fit of MNIST takes 0.24 s compiled, 1.45 s on `"mps"` without compiling and 4.8 s on the CPU. Fresh random pairs, with `rn_targets="unit"` or `kernel="cauchy"`, are drawn outside the compiled step and add about 0.1 ms per epoch.
+`n_jobs` sets the threads. On Apple silicon `n_jobs=-1` uses only the performance cores: every epoch waits for its slowest thread, and with the efficiency cores too, an epoch of 1,000,000 points took 7.5 ms instead of 6.4 ms.
 
-At its peak the device holds about 500 MiB per million points, measured without compiling, which keeps more temporary tensors. Half of it is the 32 candidate random partners of each point and their target distances; with `rn_targets="unit"` it is about 250 MiB.
+### GPU
 
-On a GPU the forces on a point are added in a varying order, so a test compares devices by quality rather than by coordinates: on the digits, every device must reach the class purity and trustworthiness of the CPU within 0.01.
+`compile` fuses each epoch into a few GPU kernels with `torch.compile`. The first fit in a process spends about 1.7 s on it, mostly importing the compiler, and each new data size or setting about 0.6 s more. So `compile=None` turns it on for `"mps"` only when points × epochs is at least 3 × 10⁸, for example 150,000 points over 2,000 epochs, or 10⁸ once the compiler is loaded (`torchvision` loads it, for example). Pass `compile=True` when fitting many times in one process. PyTorch keeps compiled kernels in a cache on disk, so sizes compiled before take less. If compiling fails, the fit warns and runs without it. It is off by default on `"cuda"`, where it is untested.
+
+### Point order
+
+From 100,000 points the fit numbers the points by reverse Cuthill–McKee on the neighbour graph, so that neighbours sit close together in memory, and returns the embedding in the input order. The positions of a point's neighbours are then mostly read from the cache. On EMNIST ByClass (814,255 points, 50 dimensions) the order takes 0.2 s and shortens a compiled MPS epoch from 1.33 to 0.80 ms and a CPU epoch by 7%. The whole embedding on MPS takes 6.2 s instead of 6.9 s, with `cf10` 0.724 instead of 0.723. On 10,000,000 points in 100 clusters (16 dimensions) it takes about 3 s and shortens a compiled MPS epoch from 80.8 to 19.5 ms.
+
+### Speed
+
+Milliseconds per epoch on an Apple M4 Max (10 performance and 4 efficiency cores) with the defaults (`nn=8`, `rn=2`, distance targets), from `python -m benchmarks speed`. Its random graphs have no locality, so the point order cannot help them:
+
+| Device | Points | v0.2.0 | `compile=False` | `compile=True` |
+|---|---|---|---|---|
+| `mps` | 60,000 | 1.54 | 0.67 | 0.097 |
+| `mps` | 1,000,000 | 20.7 | 5.7 | 1.74 |
+| `mps` | 10,000,000 | – | 108 | 76 |
+| `cpu` | 60,000 | 3.45 | 2.31 | 0.38 |
+| `cpu` | 1,000,000 | 30.2 | 20.2 | 6.5 |
+
+On the CPU `compile=True` is the Numba kernel. With 8 threads it takes 0.45 and 7.9 ms, against 2.87 and 32.7 ms for v0.2.0 on 8 threads.
+
+Compiled epochs of the late phase take about a quarter longer on MPS and 15% longer on the CPU. A fit of MNIST takes 0.2 s compiled on `"mps"`, 1.45 s on `"mps"` without compiling, 1 s with the CPU kernel and 4.9 s with PyTorch on the CPU. With `rn_targets="unit"` or `kernel="cauchy"` the shifted pairs are picked inside the compiled step, so these fits take as long as with the defaults.
+
+At its peak a fit without compiling, which keeps more temporary tensors, held 595 MiB on MPS for 1,000,000 points and 5.4 GiB for 10,000,000, about 600 bytes per point. 256 of them are the 32 candidate random partners of each point and their target distances, which `rn_targets="unit"` does not need. CUDA holds the same tensors, so 10,000,000 points should fit on a 16 GB GPU; the command below checks that. Velocities stay in float32: float16 would save 4 bytes per point, and a compiled epoch of 1,000,000 points took 1.42 ms instead of 1.52, within the spread between runs. Forces are only temporary.
+
+On a GPU the forces on a point are added in a varying order, so a test compares devices by quality rather than by coordinates: on the digits, every device must reach the class purity and trustworthiness of the CPU within 0.01. CI runs on Ubuntu without a GPU, so the MPS and CUDA paths are tested only where one is present.
+
+### CUDA
+
+CUDA has not been measured: no NVIDIA GPU was available. On one, run
+
+```bash
+uv run python -m benchmarks speed --device cuda --points 60000 1000000 10000000
+```
+
+which also reports the peak memory from `torch.cuda.max_memory_allocated`.
+
+### Beyond one GPU
+
+This is a design only. At about 600 bytes per point, 100,000,000 points need about 60 GB. The points would be split into contiguous blocks of the point order above, one per GPU. Each GPU would keep the positions and velocities of its block, and compute the forces on its own points in the pull form of the CPU kernel, from the edges each point takes part in, so that no GPU writes to another's points. Each epoch, the GPUs would exchange positions with an all-gather of 8 bytes per point in 2 dimensions: 800 MB for 100,000,000 points, a few milliseconds over NVLink. The random pairs need it anyway, since their partners are anywhere. With the point order most neighbours of a block are in the block itself, so the late phase, which has no random pairs, could send only the positions that other blocks need.
 
 ## Saving a Neighbour Graph
 
