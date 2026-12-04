@@ -9,9 +9,11 @@ from .neighbors import (
     shared_neighbor_weights,
     usable_neighbors,
 )
+from .search import KnnBackend, nearest_neighbors, resolve_backend
 
 __all__ = [
     "GraphData",
+    "KnnBackend",
     "Graph",
     "NeighborGenerator",
     "NeighborConfig",
@@ -19,6 +21,8 @@ __all__ = [
     "keep_mutual",
     "largest_component_share",
     "mutual_mask",
+    "nearest_neighbors",
+    "resolve_backend",
     "shared_neighbor_weights",
     "smallest_connected_k",
     "usable_neighbors",

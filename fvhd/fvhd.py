@@ -4,9 +4,8 @@ from typing import Any
 import numpy as np
 import torch
 from sklearn.base import BaseEstimator
-from sklearn.neighbors import NearestNeighbors
 from sklearn.utils import check_random_state
-from sklearn.utils.validation import validate_data
+from sklearn.utils.validation import check_memory, validate_data
 from torch import Tensor
 from torch.optim import Optimizer
 
@@ -14,15 +13,19 @@ from .config import FVHDConfig, RandomTargets, Schedule
 from .engine import Backend, DeviceGraph, Engine, Motion, pair_distances
 from .initialization import Init, initial_positions
 from .knn import (
+    KnnBackend,
     drop_self,
     keep_mutual,
     largest_component_share,
+    nearest_neighbors,
+    resolve_backend,
     shared_neighbor_weights,
     smallest_connected_k,
     usable_neighbors,
 )
 from .sampling import (
     PartnerSampler,
+    ShiftSampler,
     device_generator,
     original_distances,
     random_partners,
@@ -88,6 +91,8 @@ class FVHD(BaseEstimator):
         kernel: Kernel = "stress",
         rn_targets: RandomTargets = "distance",
         compile: bool | None = None,
+        knn_backend: KnnBackend = "auto",
+        memory: Any = None,
     ) -> None:
         """
         Initialize FVHD.
@@ -127,6 +132,9 @@ class FVHD(BaseEstimator):
             compile (Optional[bool]): Compile the step with torch.compile. None compiles on
                 MPS when the fit is large enough to repay the compilation. Ignored with an
                 optimizer.
+            knn_backend (str): Neighbour search: 'exact', 'nndescent' (approximate, needs
+                pynndescent) or 'auto', which picks nndescent above 100,000 points.
+            memory (str | joblib.Memory | None): Where to cache the neighbour search.
         """
         self.n_components = n_components
         self.nn = nn
@@ -145,6 +153,8 @@ class FVHD(BaseEstimator):
         self.kernel = kernel
         self.rn_targets = rn_targets
         self.compile = compile
+        self.knn_backend = knn_backend
+        self.memory = memory
         self.velocity_limit = velocity_limit
         self.verbose = verbose
         self.mutual_neighbors_epochs = mutual_neighbors_epochs
@@ -309,7 +319,7 @@ class FVHD(BaseEstimator):
         n_points: int,
         backend: Backend,
         generator: torch.Generator | None,
-    ) -> PartnerSampler:
+    ) -> PartnerSampler | ShiftSampler:
         device, dtype = backend.device, backend.index_dtype
         every = 0 if self.optimizer is not None else self.rn_resample_every
         draws = device_generator(generator, device.type)
@@ -319,7 +329,7 @@ class FVHD(BaseEstimator):
                 partners.to(device, dtype), self._targets(config, X, partners, device)
             )
         if not config.graded_targets:
-            return PartnerSampler.random(n_points, self.rn, every, device, dtype, draws)
+            return ShiftSampler.random(n_points, self.rn, every, device, dtype, generator, draws)
         size = max(self._pool_size, self.rn) if every else self.rn
         partners = random_partners(n_points, size, generator=generator)
         targets = self._targets(config, X, partners, device)
@@ -377,8 +387,11 @@ class FVHD(BaseEstimator):
         )
 
     def _nearest_neighbors(self, X: np.ndarray, k: int) -> np.ndarray:
-        search = NearestNeighbors(n_neighbors=k, metric=self.metric, n_jobs=self.n_jobs)
-        return search.fit(X).kneighbors(return_distance=False)
+        backend = resolve_backend(self.knn_backend, len(X), self.metric)
+        seeded = backend == "nndescent" and isinstance(self.random_state, int)
+        search = check_memory(self.memory).cache(nearest_neighbors, ignore=["n_jobs"])
+        seed = self.random_state if seeded else None
+        return search(X, k, self.metric, backend, self.n_jobs, seed)[0]
 
     def _optimizer_method(self, engine: Engine) -> np.ndarray:
         if not isinstance(self.optimizer, type):

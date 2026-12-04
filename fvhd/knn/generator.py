@@ -4,12 +4,12 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
-from sklearn.neighbors import NearestNeighbors
 
 from .base import GraphData
 from .binary import write_graph
 from .graph import Graph
 from .neighbors import keep_mutual
+from .search import KnnBackend, nearest_neighbors
 
 
 @dataclass
@@ -18,6 +18,7 @@ class NeighborConfig:
 
     metric: str = "euclidean"
     n_jobs: int = -1
+    backend: KnnBackend = "auto"
 
 
 class NeighborGenerator:
@@ -54,10 +55,10 @@ class NeighborGenerator:
             Tuple[Graph, Graph]: The standard KNN graph and the mutual KNN graph.
         """
         self.nn = nn
-        nbrs = NearestNeighbors(
-            n_neighbors=nn, metric=self.config.metric, n_jobs=self.config.n_jobs
-        ).fit(self.X)
-        self.distances, self.indexes = nbrs.kneighbors()
+        config = self.config
+        self.indexes, self.distances = nearest_neighbors(
+            self.X, nn, config.metric, config.backend, config.n_jobs
+        )
 
         mutual_indexes = keep_mutual(self.indexes)
         mutual_distances = np.where(mutual_indexes == self.indexes, self.distances, 0)

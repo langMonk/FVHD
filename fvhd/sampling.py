@@ -67,7 +67,10 @@ def scaled_targets(distances: Tensor) -> Tensor:
 
 
 class PartnerSampler:
+    """Draws rows of a fixed pool of partners and their targets."""
+
     draws_per_block = 256
+    shifted = False
 
     def __init__(
         self,
@@ -76,47 +79,28 @@ class PartnerSampler:
         count: int,
         every: int = 0,
         generator: torch.Generator | None = None,
-        fresh: bool = False,
     ) -> None:
         self.pool = partners
         self.targets = targets
         self.count = count
         self.every = every
         self.generator = generator
-        self.fresh = fresh
-        self._first_rows = torch.arange(count, device=partners.device)
         self._blocks = torch.empty((0, count), dtype=torch.long, device=partners.device)
-        self.rows = self._first_rows if fresh or len(partners) == count else self._next_rows()
+        first = torch.arange(count, device=partners.device)
+        self.rows = first if len(partners) == count else self._next_rows()
 
     @classmethod
     def fixed(cls, partners: Tensor, targets: Tensor) -> "PartnerSampler":
         return cls(partners, targets, len(partners))
 
-    @classmethod
-    def random(
-        cls,
-        n_points: int,
-        count: int,
-        every: int,
-        device: torch.device,
-        dtype: torch.dtype,
-        generator: torch.Generator | None = None,
-    ) -> "PartnerSampler":
-        partners = random_partners(n_points, count, device, generator, dtype)
-        targets = torch.ones(partners.shape, device=device)
-        return cls(partners, targets, count, every, generator, fresh=True)
+    def step_inputs(self) -> tuple[Tensor, Tensor, Tensor]:
+        return self.pool, self.targets, self.rows
 
-    def current(self) -> tuple[Tensor, Tensor]:
+    def current(self) -> tuple[Tensor, Tensor | None]:
         return self.pool.index_select(0, self.rows), self.targets.index_select(0, self.rows)
 
     def draw(self, epoch: int) -> None:
-        if not self.every or not epoch or epoch % self.every:
-            return
-        if self.fresh:
-            self.pool = random_partners(
-                self.pool.shape[1], self.count, self.pool.device, self.generator, self.pool.dtype
-            )
-        elif len(self.pool) > self.count:
+        if self.every and epoch and not epoch % self.every and len(self.pool) > self.count:
             self.rows = self._next_rows()
 
     def _next_rows(self) -> Tensor:
@@ -129,3 +113,71 @@ class PartnerSampler:
             self._blocks = scores.argsort(dim=1)[:, : self.count].contiguous()
         rows, self._blocks = self._blocks[0], self._blocks[1:]
         return rows
+
+
+class ShiftSampler:
+    """Pairs each point with the ones `shift` places after it in a fixed random order.
+
+    Every point has exactly one partner and one point that partners it per shift. The
+    shifts are distinct and change every `every` epochs; all targets are 1.
+    """
+
+    draws_per_block = 256
+    shifted = True
+
+    def __init__(
+        self,
+        order: Tensor,
+        count: int,
+        every: int = 0,
+        generator: torch.Generator | None = None,
+    ) -> None:
+        self.order = order
+        self.position = torch.empty_like(order)
+        self.position[order] = torch.arange(len(order), device=order.device, dtype=order.dtype)
+        self.count = count
+        self.every = every
+        self.generator = generator
+        self._blocks = torch.empty((0, count), dtype=order.dtype, device=order.device)
+        self.shifts = self._next_shifts()
+
+    @classmethod
+    def random(
+        cls,
+        n_points: int,
+        count: int,
+        every: int,
+        device: torch.device,
+        dtype: torch.dtype,
+        generator: torch.Generator | None = None,
+        draws: torch.Generator | None = None,
+    ) -> "ShiftSampler":
+        order = torch.randperm(n_points, generator=generator).to(device, dtype)
+        return cls(order, count, every, draws)
+
+    def step_inputs(self) -> tuple[Tensor, Tensor, Tensor]:
+        return self.order, self.position, self.shifts
+
+    def current(self) -> tuple[Tensor, None]:
+        return shifted_partners(self.order, self.position, self.shifts), None
+
+    def draw(self, epoch: int) -> None:
+        if self.every and epoch and not epoch % self.every:
+            self.shifts = self._next_shifts()
+
+    def _next_shifts(self) -> Tensor:
+        if len(self._blocks) == 0:
+            n_points, device = len(self.order), self.order.device
+            spacing = max(1, (n_points - 1) // self.count)
+            starts = torch.randint(
+                n_points - 1, (self.draws_per_block, 1), device=device, generator=self.generator
+            )
+            offsets = torch.arange(self.count, device=device) * spacing
+            blocks = (starts + offsets) % max(1, n_points - 1) + 1
+            self._blocks = blocks.to(self.order.dtype)
+        shifts, self._blocks = self._blocks[0], self._blocks[1:]
+        return shifts
+
+
+def shifted_partners(order: Tensor, position: Tensor, shifts: Tensor) -> Tensor:
+    return order[(position + shifts[:, None]) % len(order)]

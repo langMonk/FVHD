@@ -7,7 +7,7 @@ from typing import Any
 import torch
 from torch import Tensor
 
-from .sampling import PartnerSampler
+from .sampling import PartnerSampler, ShiftSampler, shifted_partners
 from .stress import Kernel, stress
 
 EPS = 1e-8
@@ -54,11 +54,19 @@ def pull(near: Tensor, weights: Tensor | None, kernel: Kernel, late: bool) -> Te
     return strength if weights is None else weights * strength
 
 
-def push(far: Tensor, targets: Tensor, c: Tensor, kernel: Kernel) -> Tensor:
+def push(far: Tensor, targets: Tensor | None, c: Tensor, kernel: Kernel) -> Tensor:
     if kernel == "cauchy":
         squared = far.square()
         return -2 * c / ((1 + squared) * (2 + squared))
-    return c * (far - targets) / far
+    return c * (far - (1 if targets is None else targets)) / far
+
+
+def chosen_partners(
+    pool: Tensor, pool_targets: Tensor, rows: Tensor, shifted: bool
+) -> tuple[Tensor, Tensor | None]:
+    if shifted:
+        return shifted_partners(pool, pool_targets, rows), None
+    return pool.index_select(0, rows), pool_targets.index_select(0, rows)
 
 
 def add_reactions(total: Tensor, pairs: Tensor, index: Tensor, per_column: bool) -> Tensor:
@@ -102,9 +110,11 @@ def force_step(
     limit: bool,
     autoadapt: bool,
     per_column: bool,
+    shifted: bool = False,
 ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+    """One epoch. With `shifted`, pool, pool_targets and rows are a ShiftSampler's inputs."""
     momentum, gain, c, max_speed, damping = params.unbind()
-    partners, targets = pool.index_select(0, rows), pool_targets.index_select(0, rows)
+    partners, targets = chosen_partners(pool, pool_targets, rows, shifted)
     near = pair_forces(x, neighbors, lambda d: pull(d, weights, kernel, late))
     far = pair_forces(x, partners, lambda d: push(d, targets, c, kernel))
     reaction = add_reactions(torch.zeros_like(x), near, neighbors, per_column)
@@ -179,7 +189,7 @@ class Engine:
         backend: Backend,
         positions: Tensor,
         graph: DeviceGraph,
-        sampler: PartnerSampler,
+        sampler: PartnerSampler | ShiftSampler,
         c: float,
         kernel: Kernel,
         motion: Motion,
@@ -216,15 +226,14 @@ class Engine:
             eta,
             self.speeds,
             neighbors,
-            self.sampler.pool,
-            self.sampler.targets,
-            self.sampler.rows,
+            *self.sampler.step_inputs(),
             self.graph.weights,
             self.params,
             kernel=self.kernel,
             late=late,
             limit=self.limit,
             autoadapt=self.step_sizes is None,
+            shifted=self.sampler.shifted,
             may_compile=epoch in (0, self.late_start),
         )
         if self.step_sizes is None:
