@@ -8,7 +8,7 @@ from sklearn.manifold import trustworthiness
 from sklearn.neighbors import KNeighborsClassifier
 
 from fvhd import FVHD, native
-from fvhd.engine import COMPILE_AFTER, Backend, Engine, worth_compiling
+from fvhd.engine import COMPILE_AFTER, MPS_AFTER, Backend, Engine, pick_device, worth_compiling
 
 X = np.random.default_rng(0).normal(size=(120, 6)).astype(np.float32)
 HOST_READS = ("item", "tolist", "numpy", "cpu", "__bool__", "__float__", "__int__", "__index__")
@@ -104,6 +104,24 @@ def test_compiling_is_chosen_by_device_and_size(monkeypatch):
     assert not worth_compiling(mps, COMPILE_AFTER / 10)
     assert not worth_compiling(cpu, COMPILE_AFTER * 100)
     assert Backend("cpu", compile=None, point_epochs=COMPILE_AFTER * 100).compiled is False
+
+
+def test_auto_picks_a_gpu_when_it_pays_off(monkeypatch):
+    monkeypatch.setattr(native, "numba_installed", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
+
+    assert pick_device("auto", MPS_AFTER) == "mps"
+    assert pick_device("auto", MPS_AFTER / 10) == "cpu"
+    assert pick_device("cpu", MPS_AFTER) == "cpu"
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    assert pick_device("auto", 0) == "cuda"
+
+
+def test_the_fit_records_the_device_it_picked():
+    model = FVHD(device="auto", epochs=10, verbose=False, random_state=0).fit(X)
+
+    assert model.device_ in ("cpu", "cuda")
 
 
 def graph_only(**options: Any):

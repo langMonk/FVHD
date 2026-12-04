@@ -18,6 +18,7 @@ from .engine import (
     NativeBackend,
     make_backend,
     pair_distances,
+    pick_device,
 )
 from .initialization import Init, initial_positions
 from .knn import (
@@ -31,6 +32,7 @@ from .knn import (
     smallest_connected_k,
     usable_neighbors,
 )
+from .knn.ordering import REORDER_AFTER, Relabelling
 from .sampling import (
     PartnerSampler,
     ShiftSampler,
@@ -116,7 +118,8 @@ class FVHD(BaseEstimator):
             optimizer_kwargs (Dict[str, Any]): Arguments for the optimizer.
             epochs (int): Number of optimization epochs.
             eta (float): Initial learning rate.
-            device (str): Computation device ('cpu', 'cuda', 'mps').
+            device (str): 'cpu', 'cuda', 'mps', or 'auto' for CUDA if present, else MPS for
+                large fits, else the CPU. The fitted `device_` holds the choice.
             autoadapt (Optional[bool]): Deprecated, use schedule.
             velocity_limit (bool): Enable velocity limiting.
             verbose (bool): Print progress messages.
@@ -239,11 +242,24 @@ class FVHD(BaseEstimator):
         X_np = self._validated_data(X, nn_idx, config)
 
         nn_idx, mutual_idx, nn_weights = self._compute_graphs(X_np, nn_idx, mutual_idx, nn_weights)
-        engine = self._engine(config, X_np, nn_idx, mutual_idx, nn_weights, rn_idx)
+        init = self.init
+        relabelling = Relabelling(nn_idx) if len(nn_idx) >= REORDER_AFTER else None
+        if relabelling is not None:
+            rows, graph = relabelling.rows, relabelling.graph
+            X_np = None if X_np is None else rows(X_np)
+            nn_idx = graph(nn_idx)
+            mutual_idx = None if mutual_idx is None else graph(mutual_idx)
+            nn_weights = None if nn_weights is None else rows(nn_weights)
+            rn_idx = None if rn_idx is None else graph(rn_idx)
+            if not isinstance(init, str) and len(init) == len(nn_idx):
+                init = rows(init)
+
+        engine = self._engine(config, X_np, nn_idx, mutual_idx, nn_weights, rn_idx, init)
         if self.optimizer is None:
-            self.embedding_ = self._force_directed_method(engine)
+            embedding = self._force_directed_method(engine)
         else:
-            self.embedding_ = self._optimizer_method(engine)
+            embedding = self._optimizer_method(engine)
+        self.embedding_ = embedding if relabelling is None else relabelling.restore(embedding)
         return self.embedding_
 
     def _engine(
@@ -254,15 +270,15 @@ class FVHD(BaseEstimator):
         mutual_idx: np.ndarray | None,
         nn_weights: np.ndarray | None,
         rn_idx: np.ndarray | None,
+        init: Init | np.ndarray,
     ) -> Engine:
         generator = _torch_generator(self.random_state)
         n_points = len(nn_idx)
         compile = False if self.optimizer is not None else self.compile
         point_epochs = n_points * self.epochs
-        backend = make_backend(self.device, compile, point_epochs, self.n_jobs, self.n_components)
-        positions = initial_positions(
-            X, self.init, self.n_components, self.device, generator, n_points
-        )
+        self.device_ = pick_device(self.device, point_epochs)
+        backend = make_backend(self.device_, compile, point_epochs, self.n_jobs, self.n_components)
+        positions = initial_positions(X, init, self.n_components, self.device_, generator, n_points)
         late_start = self._late_start()
         late_idx = mutual_idx if late_start is not None else None
         max_speed = self._max_velocity if self.velocity_limit else None

@@ -46,7 +46,7 @@ class FVHDConfig(BaseModel):
     random_state: int | np.random.RandomState | None = Field(
         default=None, description="Seed for the start and the random neighbors."
     )
-    device: str = Field(default="cpu", description="Computing device (cpu, cuda, mps).")
+    device: str = Field(default="cpu", description="Computing device (cpu, cuda, mps or auto).")
     autoadapt: bool | None = Field(default=None, description="Deprecated, use schedule.")
     velocity_limit: bool = Field(default=True, description="Enable velocity limiting.")
     verbose: bool = Field(default=True, description="Enable verbose output.")

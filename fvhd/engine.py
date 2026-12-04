@@ -23,6 +23,7 @@ COMPILE_AFTER = 3e8
 COMPILE_AFTER_LOADED = 1e8
 MAX_UNROLLED_SUM = 64
 NATIVE_AFTER = 1e7
+MPS_AFTER = 5e8
 
 
 @dataclass(frozen=True)
@@ -137,6 +138,19 @@ def force_step(
     if limit:
         velocity = velocity * damping
     return x, velocity, eta, speeds
+
+
+def pick_device(device: str, point_epochs: float) -> str:
+    """'auto' takes CUDA if present, else MPS once it repays the time it takes to compile,
+    else the CPU."""
+    if device != "auto":
+        return device
+    if torch.cuda.is_available():
+        return "cuda"
+    mps_after = MPS_AFTER if native.numba_installed() else NATIVE_AFTER
+    if torch.backends.mps.is_available() and point_epochs >= mps_after:
+        return "mps"
+    return "cpu"
 
 
 def worth_compiling(device: torch.device, point_epochs: float) -> bool:
