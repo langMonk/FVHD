@@ -7,13 +7,14 @@ import torch
 from fvhd import FVHD, native
 from fvhd.engine import NATIVE_AFTER, Backend, NativeBackend, make_backend
 from fvhd.sampling import PartnerSampler, ShiftSampler, random_partners
+from fvhd.spread import DensityField
 
 pytestmark = pytest.mark.skipif(not native.numba_installed(), reason="needs numba (fvhd[fast])")
 N_POINTS = 500
 X = np.random.default_rng(0).normal(size=(300, 6)).astype(np.float32)
 
 
-def run(backend, dims, kernel, late, weighted, shifted, limit, autoadapt):
+def run(backend, dims, kernel, late, weighted, shifted, limit, autoadapt, spread=False):
     generator = torch.Generator().manual_seed(0)
     x = torch.randn(N_POINTS, dims, generator=generator)
     velocity = torch.randn(N_POINTS, dims, generator=generator)
@@ -31,6 +32,7 @@ def run(backend, dims, kernel, late, weighted, shifted, limit, autoadapt):
     params = torch.tensor([0.9, 0.3, 2.0, 1.0 if limit else 0.0, 0.95, 0.8])
     eta, speeds = torch.tensor(0.2), torch.zeros(10)
     pushes = torch.randn(N_POINTS, dims, generator=generator)
+    field, frame = DensityField(0.5, N_POINTS, 1).update(x, 0) if spread else (None, None)
     for _ in range(3):
         x, velocity, eta, speeds, pushes = backend.step(
             x,
@@ -47,6 +49,8 @@ def run(backend, dims, kernel, late, weighted, shifted, limit, autoadapt):
             autoadapt=autoadapt,
             shifted=shifted,
             pushes=pushes,
+            field=field,
+            frame=frame,
         )
     return x, velocity, eta, pushes
 
@@ -71,6 +75,18 @@ def test_one_weight_per_column_takes_the_same_step_as_torch(late):
 
     for value, reference in zip(found, expected):
         np.testing.assert_allclose(value, reference, atol=1e-4)
+
+
+@pytest.mark.parametrize("shifted", [False, True])
+def test_the_kernel_spreads_like_torch(shifted):
+    options = ("stress", True, False, shifted, True, False)
+    expected = run(Backend("cpu", compile=False), 2, *options, spread=True)
+    found = run(NativeBackend(), 2, *options, spread=True)
+    plain = run(Backend("cpu", compile=False), 2, *options)
+
+    for value, reference in zip(found, expected):
+        np.testing.assert_allclose(value, reference, atol=1e-4)
+    assert not np.allclose(expected[0], plain[0], atol=1e-3)
 
 
 def test_a_failing_kernel_falls_back_to_torch(monkeypatch):

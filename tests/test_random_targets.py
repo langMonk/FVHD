@@ -134,7 +134,7 @@ def test_graded_targets_keep_more_global_structure():
         embedded = cdist(embedding[sample], embedding[sample])[np.triu_indices(len(sample), 1)]
         return spearmanr(original, embedded)[0]
 
-    assert correlation() > correlation(rn_targets="unit") + 0.005
+    assert correlation(spread=None) > correlation(rn_targets="unit", spread=None) + 0.005
 
 
 @pytest.mark.parametrize(

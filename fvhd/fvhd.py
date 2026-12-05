@@ -43,6 +43,7 @@ from .sampling import (
     scaled_targets,
 )
 from .schedules import STEP_FACTORS
+from .spread import DensityField
 from .stress import Kernel, stress
 
 MIN_COMPONENT_SHARE = 0.9
@@ -74,6 +75,7 @@ class FVHD(BaseEstimator):
     _a = 0.9
     _b = 0.3
     _push_memory = 0.9
+    _spread_every = 4
     _pool_size = 32
 
     def __init__(
@@ -107,6 +109,7 @@ class FVHD(BaseEstimator):
         memory: Any = None,
         rn_target_exponent: float = 1.5,
         rank_decay: float | None = None,
+        spread: float | None = 0.5,
     ) -> None:
         """
         Initialize FVHD.
@@ -158,6 +161,9 @@ class FVHD(BaseEstimator):
                 r^-rank_decay, scaled to a mean of 1, so the nearest pull hardest. It acts
                 mostly in the late phase, multiplies the shared_neighbors weights and
                 expects nn_idx in order of distance. None weights the edges alike.
+            spread (Optional[float]): In the late phase, push points down the gradient of
+                the layout's density on a grid, with this strength, so the clusters keep
+                their area. Only with n_components=2; None turns it off.
         """
         self.n_components = n_components
         self.nn = nn
@@ -180,6 +186,7 @@ class FVHD(BaseEstimator):
         self.memory = memory
         self.rn_target_exponent = rn_target_exponent
         self.rank_decay = rank_decay
+        self.spread = spread
         self.velocity_limit = velocity_limit
         self.verbose = verbose
         self.mutual_neighbors_epochs = mutual_neighbors_epochs
@@ -306,7 +313,16 @@ class FVHD(BaseEstimator):
             self._step_sizes(config.schedule),
             self.eta,
             late_start,
+            self._density_field(n_points, late_start, backend),
         )
+
+    def _density_field(
+        self, n_points: int, late_start: int | None, backend: Backend | NativeBackend
+    ) -> DensityField | None:
+        if not self.spread or late_start is None or self.n_components != 2:
+            return None
+        kernel = isinstance(backend, NativeBackend)
+        return DensityField(self.spread, n_points, self._spread_every, kernel)
 
     def _validated_data(
         self, X: np.ndarray | torch.Tensor | None, nn_idx: np.ndarray | None, config: FVHDConfig

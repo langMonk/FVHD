@@ -30,6 +30,7 @@ def refuse(name):
         {"kernel": "cauchy"},
         {"shared_neighbors": 15},
         {"rn_resample_every": 0},
+        {"spread": 1.0, "rank_decay": 0.5},
     ],
 )
 def test_the_loop_never_reads_a_tensor_on_the_host(monkeypatch, options):
