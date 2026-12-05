@@ -68,7 +68,10 @@ def pull_graph(neighbors: NDArray, weights: NDArray | None) -> tuple[NDArray, ND
     count, n_points = neighbors.shape
     points = np.broadcast_to(np.arange(n_points), neighbors.shape).ravel()
     ends = neighbors.ravel()
-    edge_weights = np.ones(ends.shape, np.float32) if weights is None else weights.ravel()
+    if weights is None:
+        edge_weights = np.ones(ends.shape, np.float32)
+    else:
+        edge_weights = np.broadcast_to(weights, neighbors.shape).ravel()
     real = points != ends
     owner = np.concatenate([points[real], ends[real]])
     other = np.concatenate([ends[real], points[real]])

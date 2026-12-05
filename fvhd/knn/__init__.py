@@ -6,6 +6,7 @@ from .neighbors import (
     drop_self,
     keep_mutual,
     mutual_mask,
+    rank_weights,
     shared_neighbor_weights,
     usable_neighbors,
 )
@@ -23,6 +24,7 @@ __all__ = [
     "mutual_mask",
     "nearest_neighbors",
     "resolve_backend",
+    "rank_weights",
     "shared_neighbor_weights",
     "smallest_connected_k",
     "usable_neighbors",

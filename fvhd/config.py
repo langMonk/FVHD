@@ -64,6 +64,11 @@ class FVHDConfig(BaseModel):
         ge=1,
         description="Weight each neighbor edge by the overlap of this many nearest neighbors.",
     )
+    rank_decay: float | None = Field(
+        default=None,
+        ge=0,
+        description="Weight the edge to the r-th neighbor by r^-rank_decay, scaled to mean 1.",
+    )
     metric: str = Field(default="euclidean", description="Distance metric for KNN.")
     n_jobs: int = Field(default=-1, description="Number of parallel jobs for KNN.")
     knn_backend: KnnBackend = Field(

@@ -27,6 +27,7 @@ from .knn import (
     keep_mutual,
     largest_component_share,
     nearest_neighbors,
+    rank_weights,
     resolve_backend,
     shared_neighbor_weights,
     smallest_connected_k,
@@ -105,6 +106,7 @@ class FVHD(BaseEstimator):
         knn_backend: KnnBackend = "auto",
         memory: Any = None,
         rn_target_exponent: float = 1.5,
+        rank_decay: float | None = None,
     ) -> None:
         """
         Initialize FVHD.
@@ -152,6 +154,10 @@ class FVHD(BaseEstimator):
             rn_target_exponent (float): Raise the distance targets to this power before
                 scaling them to a mean of 1; above 1 far pairs end up further apart.
                 Only with rn_targets='distance'.
+            rank_decay (Optional[float]): Weight the edge to the r-th nearest neighbor by
+                r^-rank_decay, scaled to a mean of 1, so the nearest pull hardest. It acts
+                mostly in the late phase, multiplies the shared_neighbors weights and
+                expects nn_idx in order of distance. None weights the edges alike.
         """
         self.n_components = n_components
         self.nn = nn
@@ -173,6 +179,7 @@ class FVHD(BaseEstimator):
         self.knn_backend = knn_backend
         self.memory = memory
         self.rn_target_exponent = rn_target_exponent
+        self.rank_decay = rank_decay
         self.velocity_limit = velocity_limit
         self.verbose = verbose
         self.mutual_neighbors_epochs = mutual_neighbors_epochs
@@ -337,10 +344,15 @@ class FVHD(BaseEstimator):
             rows = np.ascontiguousarray(array[:, : self.nn].T)
             return torch.as_tensor(rows).to(backend.device, dtype)
 
+        weights = None if nn_weights is None else columns(nn_weights, torch.float32)
+        if self.rank_decay is not None:
+            ranks = torch.from_numpy(rank_weights(self.nn, self.rank_decay)[:, None])
+            ranks = ranks.to(backend.device)
+            weights = ranks if weights is None else weights * ranks / (weights * ranks).mean()
         return DeviceGraph(
             columns(nn_idx, backend.index_dtype),
             None if late_idx is None else columns(late_idx, backend.index_dtype),
-            None if nn_weights is None else columns(nn_weights, torch.float32),
+            weights,
         )
 
     def _partner_sampler(

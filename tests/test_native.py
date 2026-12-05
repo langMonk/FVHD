@@ -19,7 +19,8 @@ def run(backend, dims, kernel, late, weighted, shifted, limit, autoadapt):
     velocity = torch.randn(N_POINTS, dims, generator=generator)
     neighbors = random_partners(N_POINTS, 8, generator=generator)
     neighbors[:, :20] = torch.arange(20)
-    weights = torch.rand(8, N_POINTS, generator=generator) + 0.5 if weighted else None
+    shape = (8, 1) if weighted == "column" else (8, N_POINTS)
+    weights = torch.rand(shape, generator=generator) + 0.5 if weighted else None
     if shifted:
         cpu = torch.device("cpu")
         sampler = ShiftSampler.random(N_POINTS, 2, 1, cpu, torch.int64, generator, generator)
@@ -57,6 +58,16 @@ def run(backend, dims, kernel, late, weighted, shifted, limit, autoadapt):
 def test_the_kernel_takes_the_same_step_as_torch(dims, options):
     expected = run(Backend("cpu", compile=False), dims, *options)
     found = run(NativeBackend(), dims, *options)
+
+    for value, reference in zip(found, expected):
+        np.testing.assert_allclose(value, reference, atol=1e-4)
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_one_weight_per_column_takes_the_same_step_as_torch(late):
+    options = ("stress", late, "column", False, True, False)
+    expected = run(Backend("cpu", compile=False), 2, *options)
+    found = run(NativeBackend(), 2, *options)
 
     for value, reference in zip(found, expected):
         np.testing.assert_allclose(value, reference, atol=1e-4)
