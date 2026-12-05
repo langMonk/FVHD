@@ -27,6 +27,7 @@ from .knn import (
     keep_mutual,
     largest_component_share,
     nearest_neighbors,
+    rank_weights,
     resolve_backend,
     shared_neighbor_weights,
     smallest_connected_k,
@@ -42,6 +43,7 @@ from .sampling import (
     scaled_targets,
 )
 from .schedules import STEP_FACTORS
+from .spread import DensityField
 from .stress import Kernel, stress
 
 MIN_COMPONENT_SHARE = 0.9
@@ -72,6 +74,8 @@ class FVHD(BaseEstimator):
     _vel_dump = 0.95
     _a = 0.9
     _b = 0.3
+    _push_memory = 0.9
+    _spread_every = 4
     _pool_size = 32
 
     def __init__(
@@ -103,6 +107,9 @@ class FVHD(BaseEstimator):
         compile: bool | None = None,
         knn_backend: KnnBackend = "auto",
         memory: Any = None,
+        rn_target_exponent: float = 1.5,
+        rank_decay: float | None = None,
+        spread: float | None = 0.5,
     ) -> None:
         """
         Initialize FVHD.
@@ -147,6 +154,16 @@ class FVHD(BaseEstimator):
             knn_backend (str): Neighbour search: 'exact', 'nndescent' (approximate, needs
                 pynndescent) or 'auto', which picks nndescent above 100,000 points.
             memory (str | joblib.Memory | None): Where to cache the neighbour search.
+            rn_target_exponent (float): Raise the distance targets to this power before
+                scaling them to a mean of 1; above 1 far pairs end up further apart.
+                Only with rn_targets='distance'.
+            rank_decay (Optional[float]): Weight the edge to the r-th nearest neighbor by
+                r^-rank_decay, scaled to a mean of 1, so the nearest pull hardest. It acts
+                mostly in the late phase, multiplies the shared_neighbors weights and
+                expects nn_idx in order of distance. None weights the edges alike.
+            spread (Optional[float]): In the late phase, push points down the gradient of
+                the layout's density on a grid, with this strength, so the clusters keep
+                their area. Only with n_components=2; None turns it off.
         """
         self.n_components = n_components
         self.nn = nn
@@ -167,6 +184,9 @@ class FVHD(BaseEstimator):
         self.compile = compile
         self.knn_backend = knn_backend
         self.memory = memory
+        self.rn_target_exponent = rn_target_exponent
+        self.rank_decay = rank_decay
+        self.spread = spread
         self.velocity_limit = velocity_limit
         self.verbose = verbose
         self.mutual_neighbors_epochs = mutual_neighbors_epochs
@@ -289,11 +309,20 @@ class FVHD(BaseEstimator):
             self._partner_sampler(config, X, rn_idx, n_points, backend, generator),
             config.resolved_c,
             config.kernel,
-            Motion(self._a, self._b, max_speed, self._vel_dump),
+            Motion(self._a, self._b, max_speed, self._vel_dump, self._push_memory),
             self._step_sizes(config.schedule),
             self.eta,
             late_start,
+            self._density_field(n_points, late_start, backend),
         )
+
+    def _density_field(
+        self, n_points: int, late_start: int | None, backend: Backend | NativeBackend
+    ) -> DensityField | None:
+        if not self.spread or late_start is None or self.n_components != 2:
+            return None
+        kernel = isinstance(backend, NativeBackend)
+        return DensityField(self.spread, n_points, self._spread_every, kernel)
 
     def _validated_data(
         self, X: np.ndarray | torch.Tensor | None, nn_idx: np.ndarray | None, config: FVHDConfig
@@ -331,10 +360,15 @@ class FVHD(BaseEstimator):
             rows = np.ascontiguousarray(array[:, : self.nn].T)
             return torch.as_tensor(rows).to(backend.device, dtype)
 
+        weights = None if nn_weights is None else columns(nn_weights, torch.float32)
+        if self.rank_decay is not None:
+            ranks = torch.from_numpy(rank_weights(self.nn, self.rank_decay)[:, None])
+            ranks = ranks.to(backend.device)
+            weights = ranks if weights is None else weights * ranks / (weights * ranks).mean()
         return DeviceGraph(
             columns(nn_idx, backend.index_dtype),
             None if late_idx is None else columns(late_idx, backend.index_dtype),
-            None if nn_weights is None else columns(nn_weights, torch.float32),
+            weights,
         )
 
     def _partner_sampler(
@@ -367,7 +401,8 @@ class FVHD(BaseEstimator):
         if not config.graded_targets or X is None:
             return torch.ones(partners.shape, device=device)
         distances = original_distances(torch.from_numpy(X), partners.T, self.metric)
-        return scaled_targets(distances).T.contiguous().to(device, torch.float32)
+        exponent = config.rn_target_exponent
+        return scaled_targets(distances, exponent).T.contiguous().to(device, torch.float32)
 
     def _compute_graphs(
         self,

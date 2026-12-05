@@ -34,6 +34,9 @@ class FVHDConfig(BaseModel):
     rn_targets: RandomTargets = Field(
         default="distance", description="Target distance of random pairs: distance or unit."
     )
+    rn_target_exponent: float = Field(
+        default=1.5, gt=0, description="Power of the distance targets before scaling to mean 1."
+    )
     compile: bool | None = Field(
         default=None, description="Compile the step; None decides by device and size."
     )
@@ -60,6 +63,16 @@ class FVHDConfig(BaseModel):
         default=None,
         ge=1,
         description="Weight each neighbor edge by the overlap of this many nearest neighbors.",
+    )
+    rank_decay: float | None = Field(
+        default=None,
+        ge=0,
+        description="Weight the edge to the r-th neighbor by r^-rank_decay, scaled to mean 1.",
+    )
+    spread: float | None = Field(
+        default=0.5,
+        ge=0,
+        description="Push points out of crowded places in the late phase, in 2 dimensions.",
     )
     metric: str = Field(default="euclidean", description="Distance metric for KNN.")
     n_jobs: int = Field(default=-1, description="Number of parallel jobs for KNN.")

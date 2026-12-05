@@ -71,18 +71,18 @@ The figure at the top compares FVHD with [UMAP](https://github.com/lmcinnes/umap
 
 | Data | Method | `cf10` | `AUC R_NX` | `triplet` | Time, CPU | Time, MPS |
 |---|---|---|---|---|---|---|
-| MNIST | FVHD | **0.964** | 0.261 | **0.631** | 1.7 s | **1.1 s** |
-| | UMAP | 0.954 | 0.245 | 0.606 | 2.7 s | – |
-| | t-SNE | 0.963 | **0.367** | 0.621 | 41.2 s | – |
-| EMNIST | FVHD | 0.673 | 0.225 | **0.617** | 1.6 s | **1.1 s** |
-| | UMAP | 0.588 | 0.204 | 0.596 | 2.7 s | – |
-| | t-SNE | **0.689** | **0.315** | 0.609 | 41.3 s | – |
+| MNIST | FVHD | 0.961 | 0.302 | **0.650** | 1.7 s | **1.1 s** |
+| | UMAP | 0.954 | 0.245 | 0.606 | 2.9 s | – |
+| | t-SNE | **0.963** | **0.367** | 0.621 | 41.3 s | – |
+| EMNIST | FVHD | 0.672 | 0.247 | **0.629** | 1.7 s | **1.1 s** |
+| | UMAP | 0.585 | 0.205 | 0.597 | 2.9 s | – |
+| | t-SNE | **0.689** | **0.315** | 0.609 | 41.7 s | – |
 
 - `cf10`: share of a point's 10 nearest neighbours in the embedding that have its class; class separation
 - `AUC R_NX`: how well neighbourhoods of every size are kept, from 0 (random) to 1
 - `triplet`: share of random triplets whose order of distances is kept; global structure, from 0.5 (random) to 1
 
-FVHD separates the classes as well as t-SNE on MNIST and nearly as well on EMNIST, far better than UMAP there, and keeps the most global structure. t-SNE keeps local neighbourhoods best, at 25–40 times the time of FVHD. FVHD's late phase draws each class into a tight cluster, so its clusters look smaller and further apart.
+FVHD separates the classes nearly as well as t-SNE, far better than UMAP on EMNIST, and keeps the most global structure. t-SNE keeps local neighbourhoods best, at 25–40 times the time of FVHD; FVHD keeps them better than UMAP. FVHD's late phase draws each class into a tight cluster, so its clusters look smaller and further apart.
 
 Times include the neighbour search, 0.8 s of FVHD's total. They are medians, so they leave out the first fit of each process, in which FVHD compiles its step (1.8 s for that fit on MPS, 2.5 s on the CPU) and UMAP its Numba code. The full tables, with more metrics, are in [`benchmarks/results/comparison.md`](benchmarks/results/comparison.md) and [`comparison-cpu.md`](benchmarks/results/comparison-cpu.md).
 
@@ -92,12 +92,12 @@ Every epoch costs O(N), so FVHD scales to large data. On all 814,255 images of E
 
 | Method | Time | `cf10` | `AUC R_NX` | `triplet` |
 |---|---|---|---|---|
-| FVHD, MPS | **10.7 s** | 0.723 | 0.204 | **0.634** |
-| FVHD, CPU | 17.7 s | 0.721 | 0.203 | **0.634** |
-| UMAP | 84.7 s | 0.680 | 0.180 | 0.584 |
-| t-SNE | 433 s | **0.734** | **0.258** | 0.595 |
+| FVHD, MPS | **11.3 s** | 0.722 | 0.228 | **0.645** |
+| FVHD, CPU | 18.1 s | 0.722 | 0.227 | **0.645** |
+| UMAP | 84.2 s | 0.680 | 0.180 | 0.584 |
+| t-SNE | 420 s | **0.734** | **0.258** | 0.595 |
 
-At this size FVHD is 8 times faster than UMAP and 40 times faster than t-SNE on MPS, and keeps the most global structure. Its times include 5.1 s of approximate neighbour search and the compilation of its step. An epoch of 1,000,000 points takes 1.7 ms on MPS and 6.5 ms on the CPU, and 10,000,000 points fit on one GPU; see [Performance](https://github.com/langMonk/FVHD/wiki/Performance).
+At this size FVHD is 7 times faster than UMAP and 37 times faster than t-SNE on MPS, and keeps the most global structure. Its times include 4.7 s of approximate neighbour search and the compilation of its step. An epoch of 1,000,000 points takes 1.7 ms on MPS and 6.5 ms on the CPU, and 10,000,000 points fit on one GPU; see [Performance](https://github.com/langMonk/FVHD/wiki/Performance).
 
 ## Documentation
 

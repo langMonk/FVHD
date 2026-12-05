@@ -61,9 +61,10 @@ def _paired_distances(X: Tensor, partner: Tensor, metric: str, start: int) -> Te
     return distance.square() if metric == "sqeuclidean" else distance
 
 
-def scaled_targets(distances: Tensor) -> Tensor:
-    mean = distances.mean()
-    return torch.where(mean > 0, distances / mean, torch.ones_like(distances))
+def scaled_targets(distances: Tensor, exponent: float = 1.0) -> Tensor:
+    powered = distances**exponent
+    mean = powered.mean()
+    return torch.where(mean > 0, powered / mean, torch.ones_like(distances))
 
 
 class PartnerSampler:

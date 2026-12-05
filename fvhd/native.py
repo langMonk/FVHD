@@ -68,7 +68,10 @@ def pull_graph(neighbors: NDArray, weights: NDArray | None) -> tuple[NDArray, ND
     count, n_points = neighbors.shape
     points = np.broadcast_to(np.arange(n_points), neighbors.shape).ravel()
     ends = neighbors.ravel()
-    edge_weights = np.ones(ends.shape, np.float32) if weights is None else weights.ravel()
+    if weights is None:
+        edge_weights = np.ones(ends.shape, np.float32)
+    else:
+        edge_weights = np.broadcast_to(weights, neighbors.shape).ravel()
     real = points != ends
     owner = np.concatenate([points[real], ends[real]])
     other = np.concatenate([ends[real], points[real]])
@@ -115,6 +118,39 @@ def _push(x, i, j, three, target, c, cauchy):
     return strength * dx, strength * dy, strength * dz
 
 
+@njit(inline="always", fastmath=True)
+def _cell(frame, size, px, py):
+    top = size - 1.001
+    ux = min(max((px - frame[0]) * frame[2], 0.0), top)
+    uy = min(max((py - frame[1]) * frame[2], 0.0), top)
+    bx, by = int(ux), int(uy)
+    tx, ty = ux - bx, uy - by
+    return bx, by, (1.0 - tx) * (1.0 - ty), tx * (1.0 - ty), (1.0 - tx) * ty, tx * ty
+
+
+@njit(cache=True)
+def splat(x, frame, size):
+    """Cloud-in-cell counts of the points on a size x size grid."""
+    density = np.zeros((size, size), np.float32)
+    for i in range(x.shape[0]):
+        bx, by, w00, w10, w01, w11 = _cell(frame, size, x[i, 0], x[i, 1])
+        density[bx, by] += w00
+        density[bx + 1, by] += w10
+        density[bx, by + 1] += w01
+        density[bx + 1, by + 1] += w11
+    return density
+
+
+@njit(inline="always", fastmath=True)
+def _field_force(field, frame, px, py):
+    bx, by, w00, w10, w01, w11 = _cell(frame, field.shape[1], px, py)
+    a, b = field[0], field[1]
+    return (
+        w00 * a[bx, by] + w10 * a[bx + 1, by] + w01 * a[bx, by + 1] + w11 * a[bx + 1, by + 1],
+        w00 * b[bx, by] + w10 * b[bx + 1, by] + w01 * b[bx, by + 1] + w11 * b[bx + 1, by + 1],
+    )
+
+
 @njit(parallel=True, fastmath=True, cache=True)
 def epoch(
     x,
@@ -133,6 +169,12 @@ def epoch(
     inverse_sources,
     order,
     position,
+    pushes,
+    average,
+    memory,
+    field,
+    frame,
+    spread,
     c,
     momentum,
     gain,
@@ -143,8 +185,10 @@ def epoch(
     squared_speed,
 ):
     """One epoch in 2 or 3 dimensions; writes the new positions to x_out. `chosen` holds
-    pool rows, or shifts of `order` when `shifted`. Forces are summed in scalars, which
-    the compiler keeps in registers."""
+    pool rows, or shifts of `order` when `shifted`. With `average`, the random pairs push
+    with their running average in `pushes`. With `spread`, the density `field` on the grid
+    `frame` adds its force. Forces are summed in scalars, which the compiler keeps in
+    registers."""
     n_points = x.shape[0]
     three = x.shape[1] == 3
     for i in prange(n_points):
@@ -159,6 +203,7 @@ def epoch(
             fy += strength * dy
             fz += strength * dz
 
+        gx = gy = gz = 0.0
         for pick in range(len(chosen)):
             if shifted:
                 shift = chosen[pick]
@@ -166,15 +211,26 @@ def epoch(
                 behind = order[(position[i] - shift + n_points) % n_points]
                 px, py, pz = _push(x, i, ahead, three, 1.0, c, cauchy)
                 qx, qy, qz = _push(x, i, behind, three, 1.0, c, cauchy)
-                fx, fy, fz = fx + px + qx, fy + py + qy, fz + pz + qz
+                gx, gy, gz = gx + px + qx, gy + py + qy, gz + pz + qz
             else:
                 row = chosen[pick]
                 px, py, pz = _push(x, i, pool[row, i], three, targets[row, i], c, cauchy)
-                fx, fy, fz = fx + px, fy + py, fz + pz
+                gx, gy, gz = gx + px, gy + py, gz + pz
                 for slot in range(inverse_starts[row, i], inverse_starts[row, i + 1]):
                     source = inverse_sources[row, slot]
                     px, py, pz = _push(x, i, source, three, targets[row, source], c, cauchy)
-                    fx, fy, fz = fx + px, fy + py, fz + pz
+                    gx, gy, gz = gx + px, gy + py, gz + pz
+        if average:
+            gx = memory * pushes[i, 0] + (1.0 - memory) * gx
+            gy = memory * pushes[i, 1] + (1.0 - memory) * gy
+            pushes[i, 0], pushes[i, 1] = gx, gy
+            if three:
+                gz = memory * pushes[i, 2] + (1.0 - memory) * gz
+                pushes[i, 2] = gz
+        fx, fy, fz = fx + gx, fy + gy, fz + gz
+        if spread:
+            sx, sy = _field_force(field, frame, x[i, 0], x[i, 1])
+            fx, fy = fx + sx, fy + sy
 
         vx = momentum * velocity[i, 0] - gain * fx
         vy = momentum * velocity[i, 1] - gain * fy

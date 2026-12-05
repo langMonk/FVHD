@@ -53,6 +53,17 @@ def test_targets_have_a_mean_of_one():
     torch.testing.assert_close(scaled_targets(torch.zeros(4)), torch.ones(4))
 
 
+def test_an_exponent_spreads_the_targets_before_scaling():
+    targets = scaled_targets(torch.tensor([1.0, 2.0, 3.0, 6.0]), 2.0)
+
+    torch.testing.assert_close(targets, torch.tensor([1.0, 4.0, 9.0, 36.0]) / 12.5)
+
+
+def test_the_exponent_must_be_positive():
+    with pytest.raises(ValueError, match="greater than 0"):
+        FVHDConfig(rn_target_exponent=0)
+
+
 def test_pool_draws_distinct_rows_with_their_targets():
     generator = torch.Generator().manual_seed(0)
     partners = random_partners(len(X), 8, generator=generator)
@@ -94,15 +105,16 @@ def fitted_engine(monkeypatch, model, **fit_params):
     return captured[0]
 
 
-def test_given_partners_get_their_scaled_distances(monkeypatch):
+@pytest.mark.parametrize("exponent", [1.0, 1.5])
+def test_given_partners_get_their_scaled_distances(monkeypatch, exponent):
     rn_idx = np.random.default_rng(1).integers(0, len(X), (len(X), 2))
-    model = FVHD(epochs=3, verbose=False, random_state=0)
+    model = FVHD(epochs=3, verbose=False, random_state=0, rn_target_exponent=exponent)
     engine = fitted_engine(monkeypatch, model, rn_idx=rn_idx)
 
     rows = np.arange(len(X))[:, None]
-    distances = np.linalg.norm(X[rows] - X[rn_idx], axis=-1)
+    powered = np.linalg.norm(X[rows] - X[rn_idx], axis=-1) ** exponent
     targets = engine.sampler.current()[1].T.numpy()
-    np.testing.assert_allclose(targets, distances / distances.mean(), rtol=1e-5)
+    np.testing.assert_allclose(targets, powered / powered.mean(), rtol=1e-5)
 
 
 @pytest.mark.parametrize("options", [{"rn_targets": "unit"}, {"kernel": "cauchy"}])
@@ -122,7 +134,7 @@ def test_graded_targets_keep_more_global_structure():
         embedded = cdist(embedding[sample], embedding[sample])[np.triu_indices(len(sample), 1)]
         return spearmanr(original, embedded)[0]
 
-    assert correlation() > correlation(rn_targets="unit") + 0.005
+    assert correlation(spread=None) > correlation(rn_targets="unit", spread=None) + 0.005
 
 
 @pytest.mark.parametrize(

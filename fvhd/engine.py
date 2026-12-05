@@ -11,9 +11,11 @@ from torch import Tensor
 
 from . import native
 from .sampling import PartnerSampler, ShiftSampler, shifted_partners
+from .spread import DensityField, field_force
 from .stress import Kernel, stress
 
 EPS = 1e-8
+NO_FIELD = (np.zeros((2, 1, 1), np.float32), np.zeros(3, np.float32), False)
 SPEED_HISTORY = 10
 MIN_ETA = 0.01
 MAX_ETA = 0.5
@@ -32,6 +34,7 @@ class Motion:
     gain: float = 0.3
     max_speed: float | None = 1.0
     damping: float = 0.95
+    push_memory: float = 0.9
 
 
 @dataclass
@@ -117,15 +120,27 @@ def force_step(
     autoadapt: bool,
     per_column: bool,
     shifted: bool = False,
-) -> tuple[Tensor, Tensor, Tensor, Tensor]:
-    """One epoch. With `shifted`, pool, pool_targets and rows are a ShiftSampler's inputs."""
-    momentum, gain, c, max_speed, damping = params.unbind()
+    pushes: Tensor | None = None,
+    field: Tensor | None = None,
+    frame: Tensor | None = None,
+) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor | None]:
+    """One epoch. With `shifted`, pool, pool_targets and rows are a ShiftSampler's inputs.
+    In the late phase the random pairs push with their running average, kept in `pushes`.
+    A density `field` on the grid `frame` pushes points out of crowded places."""
+    momentum, gain, c, max_speed, damping, memory = params.unbind()
     partners, targets = chosen_partners(pool, pool_targets, rows, shifted)
     near = pair_forces(x, neighbors, lambda d: pull(d, weights, kernel, late))
     far = pair_forces(x, partners, lambda d: push(d, targets, c, kernel))
     reaction = add_reactions(torch.zeros_like(x), near, neighbors, per_column)
-    reaction = add_reactions(reaction, far, partners, per_column)
-    net = near.sum(0) + far.sum(0) - reaction
+    if late and pushes is not None:
+        pushed = far.sum(0) - add_reactions(torch.zeros_like(x), far, partners, per_column)
+        pushes = memory * pushes + (1 - memory) * pushed
+        net = near.sum(0) - reaction + pushes
+    else:
+        reaction = add_reactions(reaction, far, partners, per_column)
+        net = near.sum(0) + far.sum(0) - reaction
+    if field is not None and frame is not None:
+        net = net + field_force(field, frame, x)
 
     velocity = momentum * velocity - gain * net
     speed = torch.linalg.vector_norm(velocity, dim=-1, keepdim=True)
@@ -137,7 +152,7 @@ def force_step(
         eta, speeds = adapt(eta, speeds, speed.max(), mean_square, late)
     if limit:
         velocity = velocity * damping
-    return x, velocity, eta, speeds
+    return x, velocity, eta, speeds, pushes
 
 
 def pick_device(device: str, point_epochs: float) -> str:
@@ -179,7 +194,7 @@ class Backend:
 
     def step(
         self, *args: Any, may_compile: bool = False, **options: Any
-    ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+    ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor | None]:
         options["per_column"] = self.per_column
         if self._step is force_step:
             return force_step(*args, **options)
@@ -237,8 +252,11 @@ class NativeBackend:
         limit: bool,
         autoadapt: bool,
         shifted: bool = False,
+        pushes: Tensor | None = None,
+        field: Tensor | None = None,
+        frame: Tensor | None = None,
         may_compile: bool = False,
-    ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+    ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor | None]:
         if self._fallback is not None:
             return self._fallback.step(
                 x,
@@ -256,6 +274,9 @@ class NativeBackend:
                 limit=limit,
                 autoadapt=autoadapt,
                 shifted=shifted,
+                pushes=pushes,
+                field=field,
+                frame=frame,
             )
         try:
             return self._step(
@@ -273,6 +294,9 @@ class NativeBackend:
                 late,
                 autoadapt,
                 shifted,
+                pushes,
+                field,
+                frame,
             )
         except Exception as error:
             warnings.warn(f"The Numba kernel failed, running without it: {error}", stacklevel=3)
@@ -293,6 +317,9 @@ class NativeBackend:
                 limit=limit,
                 autoadapt=autoadapt,
                 shifted=shifted,
+                pushes=pushes,
+                field=field,
+                frame=frame,
             )
 
     def _step(
@@ -311,6 +338,9 @@ class NativeBackend:
         late,
         autoadapt,
         shifted,
+        pushes,
+        field,
+        frame,
     ):
         import numba
 
@@ -326,7 +356,8 @@ class NativeBackend:
             order = position = np.zeros(1, np.int64)
             partners, targets = pool.numpy(), pool_targets.numpy()
             inverse = self._inverse(pool)
-        momentum, gain, c, max_speed, damping = params.tolist()
+        momentum, gain, c, max_speed, damping, memory = params.tolist()
+        average = late and pushes is not None
         native.epoch(
             positions,
             out,
@@ -343,6 +374,10 @@ class NativeBackend:
             *inverse,
             order,
             position,
+            pushes.numpy() if average else np.zeros((1, positions.shape[1]), np.float32),
+            average,
+            memory,
+            *(NO_FIELD if field is None else (field.numpy(), frame.numpy(), True)),
             c,
             momentum,
             gain,
@@ -355,7 +390,7 @@ class NativeBackend:
         if autoadapt:
             top_speed = torch.tensor(speed.max())
             eta, speeds = adapt(eta, speeds, top_speed, torch.tensor(squared.mean()), late)
-        return torch.from_numpy(out), velocity, eta, speeds
+        return torch.from_numpy(out), velocity, eta, speeds, pushes
 
     def _work(self, positions: np.ndarray) -> tuple[np.ndarray, ...]:
         if not self._buffers or self._buffers[0].shape != positions.shape:
@@ -418,10 +453,13 @@ class Engine:
         step_sizes: Callable[[int], float] | None,
         eta: float,
         late_start: int | None,
+        spread: DensityField | None = None,
     ) -> None:
         self.backend = backend
+        self.spread = spread
         self.x = positions
         self.velocity = torch.zeros_like(positions)
+        self.pushes = torch.zeros_like(positions)
         self.graph = graph
         self.sampler = sampler
         self.c = c
@@ -432,7 +470,8 @@ class Engine:
         self.eta = torch.tensor(eta, device=positions.device)
         self.speeds = torch.zeros(SPEED_HISTORY, device=positions.device)
         values = [motion.momentum, motion.gain, c, motion.max_speed or 0.0, motion.damping]
-        self.params = torch.tensor(values, device=positions.device)
+        self.params = torch.tensor([*values, motion.push_memory], device=positions.device)
+        self.first_late_params = torch.tensor([*values, 0.0], device=positions.device)
 
     def in_late_phase(self, epoch: int) -> bool:
         return self.late_start is not None and epoch >= self.late_start
@@ -443,7 +482,11 @@ class Engine:
         self.sampler.draw(epoch)
         eta = self.eta if self.step_sizes is None else torch.tensor(self.step_sizes(epoch))
         pool, pool_targets, rows = self.sampler.step_inputs()
-        self.x, self.velocity, eta, self.speeds = self.backend.step(
+        params = self.first_late_params if epoch == self.late_start else self.params
+        field = frame = None
+        if late and self.spread is not None and self.late_start is not None:
+            field, frame = self.spread.update(self.x, epoch - self.late_start)
+        self.x, self.velocity, eta, self.speeds, self.pushes = self.backend.step(
             self.x,
             self.velocity,
             eta,
@@ -453,12 +496,15 @@ class Engine:
             pool_targets,
             rows,
             self.graph.weights,
-            self.params,
+            params,
             kernel=self.kernel,
             late=late,
             limit=self.limit,
             autoadapt=self.step_sizes is None,
             shifted=self.sampler.shifted,
+            pushes=self.pushes,
+            field=field,
+            frame=frame,
             may_compile=epoch in (0, self.late_start),
         )
         if self.step_sizes is None:

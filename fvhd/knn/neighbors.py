@@ -32,6 +32,12 @@ def keep_mutual(indexes: NDArray, helper: NDArray | None = None) -> NDArray:
     return np.where(mutual_mask(indexes, helper), indexes, np.arange(len(indexes))[:, None])
 
 
+def rank_weights(nn: int, decay: float) -> NDArray:
+    """r^-decay for the r-th neighbour, scaled to a mean of 1."""
+    weights = np.arange(1, nn + 1, dtype=np.float64) ** -decay
+    return (weights / weights.mean()).astype(np.float32)
+
+
 def shared_neighbor_weights(neighbors: NDArray, nn: int, k: int) -> NDArray:
     lists = np.hstack([np.arange(len(neighbors))[:, None], neighbors[:, :k]])
     size = lists.shape[1]

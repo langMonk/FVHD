@@ -24,9 +24,9 @@ def half_gradient_and_net_force(kernel, graded, weighted, late, per_column):
     if not graded:
         targets = torch.ones_like(targets)
     weights = torch.rand((NN, N), dtype=torch.float64, generator=generator) if weighted else None
-    params = torch.tensor([0.0, 1.0, C, 0.0, 1.0], dtype=torch.float64)
+    params = torch.tensor([0.0, 1.0, C, 0.0, 1.0, 0.0], dtype=torch.float64)
 
-    _, velocity, _, _ = force_step(
+    _, velocity, *_ = force_step(
         x,
         torch.zeros_like(x),
         torch.tensor(0.0),
