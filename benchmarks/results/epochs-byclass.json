@@ -1,0 +1,97 @@
+{
+ "meta": {
+  "fvhd": "0.3.0",
+  "commit": "6e84bbab470a1f7e88ad24cf0b43eaaa53072182",
+  "dirty": false,
+  "python": "3.14.5",
+  "torch": "2.10.0",
+  "platform": "Darwin arm64",
+  "baselines": {
+   "umap-learn": "0.6.0",
+   "openTSNE": "1.0.4",
+   "pacmap": "0.9.1",
+   "trimap": null
+  }
+ },
+ "settings": {
+  "device": "mps",
+  "seeds": 1,
+  "max_samples": 1000000,
+  "pca": 50,
+  "anchors": 1000
+ },
+ "runs": [
+  {
+   "dataset": "emnist-byclass",
+   "n": 814255,
+   "dims": 50,
+   "method": "fvhd:epochs=50,mutual_neighbors_epochs=10,compile=True",
+   "seed": 0,
+   "graph_s": 4.951,
+   "embed_s": 4.128,
+   "scores": {
+    "cf2": 0.31771,
+    "cf10": 0.31418,
+    "cf100": 0.30118,
+    "cf": 0.30682,
+    "auc_rnx": 0.13828,
+    "qnx15": 0.04207,
+    "trust15": 0.8055,
+    "cont15": 0.98637,
+    "trust50": 0.80286,
+    "cont50": 0.97905,
+    "auc_gnn": -0.24879,
+    "triplet": 0.68372,
+    "spearman": 0.54229
+   }
+  },
+  {
+   "dataset": "emnist-byclass",
+   "n": 814255,
+   "dims": 50,
+   "method": "fvhd",
+   "seed": 0,
+   "graph_s": 4.517,
+   "embed_s": 3.202,
+   "scores": {
+    "cf2": 0.74284,
+    "cf10": 0.72281,
+    "cf100": 0.69484,
+    "cf": 0.70577,
+    "auc_rnx": 0.22961,
+    "qnx15": 0.19133,
+    "trust15": 0.96413,
+    "cont15": 0.98388,
+    "trust50": 0.9559,
+    "cont50": 0.97529,
+    "auc_gnn": 0.05373,
+    "triplet": 0.64543,
+    "spearman": 0.42924
+   }
+  },
+  {
+   "dataset": "emnist-byclass",
+   "n": 814255,
+   "dims": 50,
+   "method": "fvhd:epochs=1000,mutual_neighbors_epochs=200",
+   "seed": 0,
+   "graph_s": 4.514,
+   "embed_s": 2.361,
+   "scores": {
+    "cf2": 0.72602,
+    "cf10": 0.70502,
+    "cf100": 0.6738,
+    "cf": 0.68605,
+    "auc_rnx": 0.21896,
+    "qnx15": 0.17087,
+    "trust15": 0.95307,
+    "cont15": 0.98441,
+    "trust50": 0.94399,
+    "cont50": 0.97602,
+    "auc_gnn": 0.03314,
+    "triplet": 0.64782,
+    "spearman": 0.437
+   }
+  }
+ ]
+}
