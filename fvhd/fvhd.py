@@ -104,6 +104,7 @@ class FVHD(BaseEstimator):
         compile: bool | None = None,
         knn_backend: KnnBackend = "auto",
         memory: Any = None,
+        rn_target_exponent: float = 1.5,
     ) -> None:
         """
         Initialize FVHD.
@@ -148,6 +149,9 @@ class FVHD(BaseEstimator):
             knn_backend (str): Neighbour search: 'exact', 'nndescent' (approximate, needs
                 pynndescent) or 'auto', which picks nndescent above 100,000 points.
             memory (str | joblib.Memory | None): Where to cache the neighbour search.
+            rn_target_exponent (float): Raise the distance targets to this power before
+                scaling them to a mean of 1; above 1 far pairs end up further apart.
+                Only with rn_targets='distance'.
         """
         self.n_components = n_components
         self.nn = nn
@@ -168,6 +172,7 @@ class FVHD(BaseEstimator):
         self.compile = compile
         self.knn_backend = knn_backend
         self.memory = memory
+        self.rn_target_exponent = rn_target_exponent
         self.velocity_limit = velocity_limit
         self.verbose = verbose
         self.mutual_neighbors_epochs = mutual_neighbors_epochs
@@ -368,7 +373,8 @@ class FVHD(BaseEstimator):
         if not config.graded_targets or X is None:
             return torch.ones(partners.shape, device=device)
         distances = original_distances(torch.from_numpy(X), partners.T, self.metric)
-        return scaled_targets(distances).T.contiguous().to(device, torch.float32)
+        exponent = config.rn_target_exponent
+        return scaled_targets(distances, exponent).T.contiguous().to(device, torch.float32)
 
     def _compute_graphs(
         self,

@@ -34,6 +34,9 @@ class FVHDConfig(BaseModel):
     rn_targets: RandomTargets = Field(
         default="distance", description="Target distance of random pairs: distance or unit."
     )
+    rn_target_exponent: float = Field(
+        default=1.5, gt=0, description="Power of the distance targets before scaling to mean 1."
+    )
     compile: bool | None = Field(
         default=None, description="Compile the step; None decides by device and size."
     )
