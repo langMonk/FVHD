@@ -133,6 +133,9 @@ def epoch(
     inverse_sources,
     order,
     position,
+    pushes,
+    average,
+    memory,
     c,
     momentum,
     gain,
@@ -143,8 +146,9 @@ def epoch(
     squared_speed,
 ):
     """One epoch in 2 or 3 dimensions; writes the new positions to x_out. `chosen` holds
-    pool rows, or shifts of `order` when `shifted`. Forces are summed in scalars, which
-    the compiler keeps in registers."""
+    pool rows, or shifts of `order` when `shifted`. With `average`, the random pairs push
+    with their running average in `pushes`. Forces are summed in scalars, which the
+    compiler keeps in registers."""
     n_points = x.shape[0]
     three = x.shape[1] == 3
     for i in prange(n_points):
@@ -159,6 +163,7 @@ def epoch(
             fy += strength * dy
             fz += strength * dz
 
+        gx = gy = gz = 0.0
         for pick in range(len(chosen)):
             if shifted:
                 shift = chosen[pick]
@@ -166,15 +171,23 @@ def epoch(
                 behind = order[(position[i] - shift + n_points) % n_points]
                 px, py, pz = _push(x, i, ahead, three, 1.0, c, cauchy)
                 qx, qy, qz = _push(x, i, behind, three, 1.0, c, cauchy)
-                fx, fy, fz = fx + px + qx, fy + py + qy, fz + pz + qz
+                gx, gy, gz = gx + px + qx, gy + py + qy, gz + pz + qz
             else:
                 row = chosen[pick]
                 px, py, pz = _push(x, i, pool[row, i], three, targets[row, i], c, cauchy)
-                fx, fy, fz = fx + px, fy + py, fz + pz
+                gx, gy, gz = gx + px, gy + py, gz + pz
                 for slot in range(inverse_starts[row, i], inverse_starts[row, i + 1]):
                     source = inverse_sources[row, slot]
                     px, py, pz = _push(x, i, source, three, targets[row, source], c, cauchy)
-                    fx, fy, fz = fx + px, fy + py, fz + pz
+                    gx, gy, gz = gx + px, gy + py, gz + pz
+        if average:
+            gx = memory * pushes[i, 0] + (1.0 - memory) * gx
+            gy = memory * pushes[i, 1] + (1.0 - memory) * gy
+            pushes[i, 0], pushes[i, 1] = gx, gy
+            if three:
+                gz = memory * pushes[i, 2] + (1.0 - memory) * gz
+                pushes[i, 2] = gz
+        fx, fy, fz = fx + gx, fy + gy, fz + gz
 
         vx = momentum * velocity[i, 0] - gain * fx
         vy = momentum * velocity[i, 1] - gain * fy

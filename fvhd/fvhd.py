@@ -72,6 +72,7 @@ class FVHD(BaseEstimator):
     _vel_dump = 0.95
     _a = 0.9
     _b = 0.3
+    _push_memory = 0.9
     _pool_size = 32
 
     def __init__(
@@ -289,7 +290,7 @@ class FVHD(BaseEstimator):
             self._partner_sampler(config, X, rn_idx, n_points, backend, generator),
             config.resolved_c,
             config.kernel,
-            Motion(self._a, self._b, max_speed, self._vel_dump),
+            Motion(self._a, self._b, max_speed, self._vel_dump, self._push_memory),
             self._step_sizes(config.schedule),
             self.eta,
             late_start,

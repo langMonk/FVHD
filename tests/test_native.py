@@ -27,10 +27,11 @@ def run(backend, dims, kernel, late, weighted, shifted, limit, autoadapt):
         pool = random_partners(N_POINTS, 32, generator=generator)
         targets = torch.rand(32, N_POINTS, generator=generator) + 0.5
         sampler = PartnerSampler(pool, targets, 2, 1, generator)
-    params = torch.tensor([0.9, 0.3, 2.0, 1.0 if limit else 0.0, 0.95])
+    params = torch.tensor([0.9, 0.3, 2.0, 1.0 if limit else 0.0, 0.95, 0.8])
     eta, speeds = torch.tensor(0.2), torch.zeros(10)
+    pushes = torch.randn(N_POINTS, dims, generator=generator)
     for _ in range(3):
-        x, velocity, eta, speeds = backend.step(
+        x, velocity, eta, speeds, pushes = backend.step(
             x,
             velocity,
             eta,
@@ -44,8 +45,9 @@ def run(backend, dims, kernel, late, weighted, shifted, limit, autoadapt):
             limit=limit,
             autoadapt=autoadapt,
             shifted=shifted,
+            pushes=pushes,
         )
-    return x, velocity, eta
+    return x, velocity, eta, pushes
 
 
 @pytest.mark.parametrize("dims", [2, 3])
