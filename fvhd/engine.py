@@ -131,12 +131,14 @@ def force_step(
     partners, targets = chosen_partners(pool, pool_targets, rows, shifted)
     near = pair_forces(x, neighbors, lambda d: pull(d, weights, kernel, late))
     far = pair_forces(x, partners, lambda d: push(d, targets, c, kernel))
-    pulled = near.sum(0) - add_reactions(torch.zeros_like(x), near, neighbors, per_column)
-    pushed = far.sum(0) - add_reactions(torch.zeros_like(x), far, partners, per_column)
+    reaction = add_reactions(torch.zeros_like(x), near, neighbors, per_column)
     if late and pushes is not None:
+        pushed = far.sum(0) - add_reactions(torch.zeros_like(x), far, partners, per_column)
         pushes = memory * pushes + (1 - memory) * pushed
-        pushed = pushes
-    net = pulled + pushed
+        net = near.sum(0) - reaction + pushes
+    else:
+        reaction = add_reactions(reaction, far, partners, per_column)
+        net = near.sum(0) + far.sum(0) - reaction
     if field is not None and frame is not None:
         net = net + field_force(field, frame, x)
 
