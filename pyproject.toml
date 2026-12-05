@@ -1,7 +1,7 @@
 [project]
 name = "fvhd"
-version = "0.2.0"
-description = "Fast visualization of high-dimensional data"
+version = "0.3.0"
+description = "Fast force-directed embedding of nearest-neighbour graphs: visualise millions of high-dimensional points on the CPU, CUDA or Apple silicon"
 authors = [
     { name = "Bartosz Minch", email = "minch@agh.edu.pl" },
     { name = "Filip Ręka", email = "filipreka@agh.edu.pl" }
@@ -9,6 +9,30 @@ authors = [
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.11"
+keywords = [
+    "dimensionality reduction",
+    "visualization",
+    "embedding",
+    "nearest neighbors",
+    "knn graph",
+    "force-directed",
+    "t-sne",
+    "umap",
+    "gpu",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Scientific/Engineering :: Visualization",
+]
 dependencies = [
     "torch>=2.5.1",
     "numpy>=2.2.2",
@@ -17,6 +41,13 @@ dependencies = [
     "scipy>=1.15.0",
     "pydantic>=2.0.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/langMonk/FVHD"
+Documentation = "https://github.com/langMonk/FVHD/wiki"
+Repository = "https://github.com/langMonk/FVHD"
+Issues = "https://github.com/langMonk/FVHD/issues"
+Changelog = "https://github.com/langMonk/FVHD/releases"
 
 [project.optional-dependencies]
 fast = ["numba>=0.60", "pynndescent>=0.5.13"]

@@ -1,8 +1,8 @@
 # FVHD: Fast Visualization of High-Dimensional Data
 
-FVHD embeds high-dimensional data in 2 or 3 dimensions for visualisation. It keeps only a binary nearest-neighbour graph and a few random pairs per point, and lays them out with a force-directed method in which every epoch costs O(N). It runs on the CPU, on CUDA and on Apple silicon GPUs (MPS). The method comes from the [ICCS 2020 and ICCS 2023 papers](#references); the [wiki](https://github.com/langMonk/FVHD/wiki) describes how this implementation extends it.
+FVHD embeds high-dimensional data in 2 or 3 dimensions for visualisation. It keeps only a binary nearest-neighbour graph and a few random pairs per point, and lays them out with a force-directed method in which every epoch costs O(N). It runs on the CPU, on CUDA and on Apple silicon GPUs (MPS). The method comes from the [ICCS 2020 and ICCS 2023 papers](https://github.com/langMonk/FVHD#references); the [wiki](https://github.com/langMonk/FVHD/wiki) describes how this implementation extends it.
 
-![FVHD, UMAP and t-SNE embeddings of MNIST and EMNIST, one colour and label per class](benchmarks/results/fvhd-umap-tsne.png)
+![FVHD, UMAP and t-SNE embeddings of MNIST and EMNIST, one colour and label per class](https://raw.githubusercontent.com/langMonk/FVHD/main/benchmarks/results/fvhd-umap-tsne.png)
 
 ## Installation
 
@@ -14,11 +14,13 @@ pip install "fvhd[fast]"
 
 The `fast` extra adds [Numba](https://numba.pydata.org/), for a parallel CPU kernel, and [PyNNDescent](https://github.com/lmcinnes/pynndescent), for approximate neighbour search above 100,000 points. Without it FVHD gives the same results, only more slowly on large data.
 
-The release on PyPI (0.2.0) predates most of this README. Until the next one, install from GitHub:
+To try the development version, install from GitHub:
 
 ```bash
 pip install "fvhd[fast] @ git+https://github.com/langMonk/FVHD"
 ```
+
+What changed in each release is in the [release notes](https://github.com/langMonk/FVHD/releases).
 
 To work on FVHD itself, use [uv](https://docs.astral.sh/uv/):
 
@@ -84,7 +86,7 @@ The figure at the top compares FVHD with [UMAP](https://github.com/lmcinnes/umap
 
 FVHD separates the classes nearly as well as t-SNE, far better than UMAP on EMNIST, and keeps the most global structure. t-SNE keeps local neighbourhoods best, at 25–40 times the time of FVHD; FVHD keeps them better than UMAP. FVHD's late phase draws each class into a tight cluster, so its clusters look smaller and further apart.
 
-Times include the neighbour search, 0.8 s of FVHD's total. They are medians, so they leave out the first fit of each process, in which FVHD compiles its step (1.8 s for that fit on MPS, 2.5 s on the CPU) and UMAP its Numba code. The full tables, with more metrics, are in [`benchmarks/results/comparison.md`](benchmarks/results/comparison.md) and [`comparison-cpu.md`](benchmarks/results/comparison-cpu.md).
+Times include the neighbour search, 0.8 s of FVHD's total. They are medians, so they leave out the first fit of each process, in which FVHD compiles its step (1.8 s for that fit on MPS, 2.5 s on the CPU) and UMAP its Numba code. The full tables, with more metrics, are in [`benchmarks/results/comparison.md`](https://github.com/langMonk/FVHD/blob/main/benchmarks/results/comparison.md) and [`comparison-cpu.md`](https://github.com/langMonk/FVHD/blob/main/benchmarks/results/comparison-cpu.md).
 
 ## Speed
 
@@ -126,4 +128,4 @@ If you use this software in your research, please cite:
 
 ## License
 
-MIT; see [LICENSE.md](LICENSE.md).
+MIT; see [LICENSE.md](https://github.com/langMonk/FVHD/blob/main/LICENSE.md).
