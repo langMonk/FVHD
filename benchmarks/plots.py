@@ -8,7 +8,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib import patheffects
-from matplotlib.colors import LinearSegmentedColormap
+from matplotlib.cm import ScalarMappable
+from matplotlib.colors import LinearSegmentedColormap, Normalize, to_rgb
 from numpy.typing import NDArray
 
 from .datasets import Dataset
@@ -28,6 +29,16 @@ SERIES_COLORS = (
 CLASS_COLORS = (*SERIES_COLORS, "#8c5a2b", "#58616a")
 BLUES = LinearSegmentedColormap.from_list("blues", ["#cde2fb", "#6da7ec", "#256abf", "#0d366b"])
 MAX_PANELS = 12
+LEGEND_CLASSES = 3
+VIEW_QUANTILE = 0.001
+SHARE_POINTS = 500_000
+SHARE_QUANTILE = 0.001
+SHARE_RANGE = 0.3
+SHARE_PIXELS = 360
+SHARE_PSEUDOCOUNT = 10
+SHARE_COLORS = LinearSegmentedColormap.from_list(
+    "share", [CLASS_COLORS[0], "#b4b2ac", CLASS_COLORS[1]]
+)
 
 plt.rcParams.update(
     {
@@ -91,7 +102,7 @@ class Panel:
     points: NDArray
 
 
-def _classes_with_labels(axis, points: NDArray, data: Dataset) -> None:
+def _classes_with_labels(axis, points: NDArray, data: Dataset, key: bool) -> None:
     labels = np.zeros(len(points), dtype=int) if data.labels is None else data.labels
     colors = np.asarray(CLASS_COLORS)[labels % len(CLASS_COLORS)]
     size = float(np.clip(15_000 / len(points), 0.15, 8))
@@ -99,6 +110,17 @@ def _classes_with_labels(axis, points: NDArray, data: Dataset) -> None:
     if data.labels is None:
         return
     classes = np.unique(labels)
+    if len(classes) <= LEGEND_CLASSES:
+        if not key:
+            return
+        names = [data.classes[c] if data.classes else str(c) for c in classes]
+        handles = [
+            plt.Line2D([], [], ls="", marker="o", ms=5, color=CLASS_COLORS[c % len(CLASS_COLORS)])
+            for c in classes
+        ]
+        legend = axis.legend(handles, names, loc="lower right", fontsize=8, handletextpad=0.2)
+        legend.get_frame().set(facecolor=SURFACE, edgecolor="none", alpha=0.9)
+        return
     halo = [patheffects.withStroke(linewidth=2.5, foreground=SURFACE)]
     for label in classes:
         x, y = np.median(points[labels == label, :2], axis=0)
@@ -116,18 +138,72 @@ def _classes_with_labels(axis, points: NDArray, data: Dataset) -> None:
         )
 
 
-def gallery(path: Path, rows: list[tuple[Dataset, str, list[Panel]]]) -> None:
-    columns = max(len(panels) for *_, panels in rows)
+def _view(points: NDArray, quantile: float) -> tuple[NDArray, NDArray]:
+    low, high = np.quantile(points[:, :2], [quantile, 1 - quantile], axis=0)
+    margin = 0.05 * (high - low)
+    return low - margin, high + margin
+
+
+def _robust_view(axis, points: NDArray) -> None:
+    """Frame the bulk of the points, so that a few far outliers do not shrink it."""
+    low, high = _view(points, VIEW_QUANTILE)
+    axis.set(xlim=(low[0], high[0]), ylim=(low[1], high[1]))
+
+
+def _shows_share(points: NDArray, data: Dataset) -> bool:
+    return data.labels is not None and len(data.classes or ()) == 2 and len(points) >= SHARE_POINTS
+
+
+def _class_share(axis, points: NDArray, data: Dataset, key: bool) -> None:
+    """Colour each pixel by its share of the second class, fading where few points fall.
+
+    Millions of dots hide each other, so a scatter shows only whichever was drawn last.
+    """
+    low, high = _view(points, SHARE_QUANTILE)
+    width = high - low
+    bins = np.maximum(1, np.round(SHARE_PIXELS * width / width.max())).astype(int)
+    edges = [np.linspace(low[i], high[i], bins[i] + 1) for i in range(2)]
+    second = np.asarray(data.labels) == 1
+    count = np.histogram2d(*points[:, :2].T, bins=edges)[0]
+    hits = np.histogram2d(*points[second, :2].T, bins=edges)[0]
+    prior = second.mean()
+    share = (hits + SHARE_PSEUDOCOUNT * prior) / (count + SHARE_PSEUDOCOUNT)
+    color = SHARE_COLORS(np.clip((share - prior) / SHARE_RANGE, -1, 1) / 2 + 0.5)[..., :3]
+    density = np.log1p(count) / np.log1p(np.quantile(count[count > 0], 0.99))
+    weight = np.clip(density, 0, 1)[..., None]
+    image = weight * color + (1 - weight) * np.asarray(to_rgb(SURFACE))
+    extent = (low[0], high[0], low[1], high[1])
+    axis.imshow(image.transpose(1, 0, 2), origin="lower", extent=extent, interpolation="nearest")
+    if not key:
+        return
+    scale = ScalarMappable(Normalize(prior - SHARE_RANGE, prior + SHARE_RANGE), SHARE_COLORS)
+    bar = axis.figure.colorbar(
+        scale, cax=axis.inset_axes([0.58, 0.07, 0.38, 0.03]), orientation="horizontal"
+    )
+    ticks = [prior - SHARE_RANGE, prior, prior + SHARE_RANGE]
+    bar.set_ticks(ticks, labels=[f"{tick:.0%}" for tick in ticks])
+    bar.ax.tick_params(labelsize=7, length=2, colors=MUTED)
+    bar.outline.set_visible(False)
+    name = data.classes[1] if data.classes else "class 1"
+    bar.ax.set_title(f"{name} share", fontsize=7.5, color=MUTED, pad=2)
+
+
+def gallery(path: Path, rows: list[tuple[str, list[tuple[Dataset, Panel]]]]) -> None:
+    columns = max(len(panels) for _, panels in rows)
     figure, axes = plt.subplots(
         len(rows), columns, figsize=(3.6 * columns, 3.75 * len(rows)), layout="constrained"
     )
     axes = np.asarray(axes).reshape(len(rows), columns)
-    for row_axes, (data, row_title, panels) in zip(axes, rows, strict=True):
-        for axis, panel in zip(row_axes, panels, strict=False):
-            _classes_with_labels(axis, panel.points, data)
+    for row_axes, (row_title, panels) in zip(axes, rows, strict=True):
+        for column, (axis, (data, panel)) in enumerate(zip(row_axes, panels, strict=False)):
+            if _shows_share(panel.points, data):
+                _class_share(axis, panel.points, data, key=column == 0)
+            else:
+                _classes_with_labels(axis, panel.points, data, key=column == 0)
+                _robust_view(axis, panel.points)
             axis.set_title(panel.title, fontsize=11)
             axis.set_xlabel(panel.caption, fontsize=8.5)
-            axis.set(xticks=[], yticks=[], aspect="equal")
+            axis.set(xticks=[], yticks=[], aspect="equal", adjustable="datalim")
             axis.spines[:].set_visible(False)
         row_axes[0].set_ylabel(row_title, fontsize=10, color=INK)
         for axis in row_axes[len(panels) :]:
