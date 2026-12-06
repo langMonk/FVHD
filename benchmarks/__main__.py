@@ -76,7 +76,7 @@ def _caption(runs: list[dict[str, Any]]) -> str:
     if not good:
         return "failed"
     seconds = np.median([(run["graph_s"] or 0) + run["embed_s"] for run in good])
-    caption = f"{seconds:.1f} s"
+    caption = f"{seconds / 3600:.1f} h" if seconds >= 3600 else f"{seconds:.1f} s"
     if "cf10" in good[0]["scores"]:
         caption += f", cf10 {np.mean([run['scores']['cf10'] for run in good]):.3f}"
     return caption
@@ -96,9 +96,62 @@ def _gallery_row(
             own = [
                 run for run in runs if run["dataset"] == data.name and run["method"] == method.label
             ]
-            panels.append(plots.Panel(method.title, _caption(own), first[method.label][1]))
-    title = datasets.IMAGE_DATASETS.get(data.name, data.name)
-    return data, f"{title}, {data.X.shape[0]:,} points", panels
+            panel = plots.Panel(method.title, _caption(own), first[method.label][1])
+            panels.append((data, panel))
+    return _row_title(data.name, data.X.shape[0]), panels
+
+
+def _row_title(name: str, n: int) -> str:
+    return f"{datasets.TITLES.get(name, name)}, {n:,} points"
+
+
+def _embedding_file(folder: Path, dataset: str, n: int, label: str) -> Path:
+    return folder / re.sub(r"[^\w.=-]+", "_", f"{dataset}_{n}_{label}.npz")
+
+
+def _save_embedding(folder: Path, data: datasets.Dataset, label: str, embedding: Any) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    arrays: dict[str, Any] = {"embedding": np.asarray(embedding, dtype=np.float32)}
+    if data.labels is not None:
+        arrays["labels"] = data.labels
+    if data.classes:
+        arrays["classes"] = np.asarray(data.classes)
+    np.savez(_embedding_file(folder, data.name, data.X.shape[0], label), **arrays)
+
+
+def gallery(args: argparse.Namespace) -> int:
+    """Rows are datasets and columns methods, in the order given. When a method has runs at
+    several sizes of one dataset, the panel shows the largest that succeeded, and says so."""
+    from . import plots
+
+    runs = [run for path in args.files for run in json.loads(path.read_text())["runs"]]
+    rows = []
+    for name in args.datasets:
+        own = [run for run in runs if run["dataset"] == name]
+        if not own:
+            raise ValueError(f"No runs of {name!r} in {', '.join(map(str, args.files))}")
+        full = max(run["n"] for run in own)
+        panels = []
+        for label in args.methods:
+            good = [run for run in own if run["method"] == label and "error" not in run]
+            if not good:
+                continue
+            n = max(run["n"] for run in good)
+            with np.load(_embedding_file(args.embeddings, name, n, label)) as saved:
+                labels = saved["labels"] if "labels" in saved else None
+                classes = [str(c) for c in saved["classes"]] if "classes" in saved else None
+                points = saved["embedding"]
+            caption = _caption([run for run in good if run["n"] == n])
+            if n < full:
+                caption = f"{n:,}-point sample, {caption}"
+            panel = plots.Panel(methods.parse(label).title, caption, points)
+            panels.append((datasets.Dataset(name, points, labels, classes), panel))
+        rows.append((_row_title(name, full), panels))
+
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    plots.gallery(args.out, rows)
+    print(f"Written to {args.out}")
+    return 0
 
 
 def run(args: argparse.Namespace) -> int:
@@ -151,6 +204,9 @@ def run(args: argparse.Namespace) -> int:
             _plot(args.plots, data, first)
         if args.gallery and first:
             gallery_rows.append(_gallery_row(data, chosen, result["runs"], first))
+        if args.embeddings:
+            for label, (_, embedding) in first.items():
+                _save_embedding(args.embeddings, data, label, embedding)
 
     if gallery_rows:
         from . import plots
@@ -199,10 +255,18 @@ def main(argv: list[str] | None = None) -> int:
     runner.add_argument("--download", action="store_true", help="fetch missing image datasets")
     runner.add_argument("--plots", type=Path, help="folder for PNG plots of the first seed")
     runner.add_argument("--gallery", type=Path, help="PNG of all embeddings side by side")
+    runner.add_argument("--embeddings", type=Path, help="folder for the first seed's embeddings")
     runner.add_argument("--out", type=Path, default=Path("benchmark-results/latest.json"))
 
     reporter = commands.add_parser("report", help="print tables for one or more result files")
     reporter.add_argument("files", nargs="+", type=Path)
+
+    painter = commands.add_parser("gallery", help="draw saved embeddings from several runs")
+    painter.add_argument("files", nargs="+", type=Path, help="result files")
+    painter.add_argument("--embeddings", type=Path, required=True, help="folder given to run")
+    painter.add_argument("--datasets", nargs="+", required=True, help="one row each")
+    painter.add_argument("--methods", nargs="+", required=True, help="one column each")
+    painter.add_argument("--out", type=Path, required=True)
 
     timer = commands.add_parser("speed", help="time epochs and peak memory on random graphs")
     timer.add_argument("--device", default="auto", help="auto, cpu, cuda or mps (default: auto)")
@@ -218,6 +282,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "speed":
         return time_epochs(args)
+    if args.command == "gallery":
+        return gallery(args)
     return run(args)
 
 

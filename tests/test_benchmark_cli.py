@@ -3,7 +3,7 @@ import json
 import numpy as np
 import pytest
 
-from benchmarks import datasets, methods, report
+from benchmarks import datasets, methods, plots, report
 from benchmarks.__main__ import main
 from benchmarks.metrics import Evaluator
 
@@ -132,3 +132,76 @@ def test_speed_writes_a_row_per_size_and_setting(tmp_path, capsys, monkeypatch):
     assert [row["compile"] for row in rows] == [False, True]
     assert all(row["options"] == {"rn_targets": "unit"} and row["main_ms"] > 0 for row in rows)
     assert "| cpu | 400 | False |" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name", ["emnist-byclass", "higgs"])
+def test_missing_large_datasets_are_not_downloaded(tmp_path, name):
+    with pytest.raises(FileNotFoundError, match="--download"):
+        datasets.load(name, tmp_path)
+
+
+def test_higgs_is_read_from_the_archive_standardised_and_cached(tmp_path):
+    import gzip
+    import zipfile
+
+    rng = np.random.default_rng(0)
+    rows = np.column_stack([rng.integers(0, 2, 50), rng.normal(5, 3, (50, 28))])
+    text = "\n".join(",".join(f"{v:.6f}" for v in row) for row in rows)
+    (tmp_path / "higgs").mkdir()
+    with zipfile.ZipFile(tmp_path / "higgs" / "higgs.zip", "w") as archive:
+        archive.writestr("HIGGS.csv.gz", gzip.compress(text.encode()))
+
+    data = datasets.load("higgs", tmp_path)
+
+    assert data.X.shape == (50, 28)
+    np.testing.assert_allclose(data.X.mean(0), 0, atol=1e-5)
+    np.testing.assert_allclose(data.X.std(0), 1, atol=1e-4)
+    assert data.labels is not None
+    assert sorted(data.labels) == sorted(rows[:, 0].astype(int))
+    assert data.classes == ["background", "signal"]
+    assert (tmp_path / "higgs" / "higgs.npz").exists()
+
+
+def test_gallery_draws_saved_embeddings_and_marks_samples(tmp_path, monkeypatch):
+    saved = tmp_path / "embeddings"
+    common = ["run", "--datasets", "digits", "--device", "cpu", "--seeds", "1"]
+    common += ["--embeddings", str(saved)]
+    full, sample = tmp_path / "full.json", tmp_path / "sample.json"
+    main([*common, "--max-samples", "300", "--methods", "fvhd:epochs=20", "--out", str(full)])
+    main([*common, "--max-samples", "200", "--methods", "pca", "--out", str(sample)])
+
+    captions = []
+    draw = plots.gallery
+
+    def record(path, rows):
+        captions.extend(panel.caption for _, panel in rows[0][1])
+        draw(path, rows)
+
+    monkeypatch.setattr(plots, "gallery", record)
+    out = tmp_path / "gallery.png"
+    arguments = ["gallery", str(full), str(sample), "--embeddings", str(saved)]
+    arguments += ["--datasets", "digits", "--methods", "fvhd:epochs=20", "pca", "--out", str(out)]
+
+    assert main(arguments) == 0
+    assert out.stat().st_size > 0
+    assert not captions[0].startswith("200")
+    assert captions[1].startswith("200-point sample")
+
+
+def test_large_two_class_panels_show_class_share_with_one_key_per_row(tmp_path, monkeypatch):
+    monkeypatch.setattr(plots, "SHARE_POINTS", 1000)
+    rng = np.random.default_rng(0)
+    points = rng.normal(size=(2000, 2))
+    labels = (points[:, 0] > 0).astype(int)
+    two = datasets.Dataset("two", points, labels, ["background", "signal"])
+    many = datasets.Dataset("many", points, labels + 2 * (points[:, 1] > 0), list("abcd"))
+    drawn = []
+    monkeypatch.setattr(plots.plt, "close", drawn.append)
+    panels = [(two, plots.Panel("A", "", points)), (two, plots.Panel("B", "", points))]
+
+    plots.gallery(tmp_path / "g.png", [("row", [*panels, (many, plots.Panel("C", "", points))])])
+
+    first, second, scatter = drawn[0].axes[:3]
+    assert len(first.images) == len(second.images) == 1 and not first.collections
+    assert len(first.child_axes) == 1 and not second.child_axes
+    assert not scatter.images and scatter.collections
