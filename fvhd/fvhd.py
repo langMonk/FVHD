@@ -14,7 +14,7 @@ from .engine import (
     AnyBackend,
     DeviceGraph,
     Engine,
-    MetalBackend,
+    KernelBackend,
     Motion,
     NativeBackend,
     make_backend,
@@ -154,9 +154,9 @@ class FVHD(BaseEstimator):
             kernel (str): Force law along the edges: 'stress' or the heavy-tailed 'cauchy'.
             rn_targets (str): Target distance of random pairs: 'distance' scales their
                 distance in X to a mean of 1, 'unit' uses 1. Ignored with kernel='cauchy'.
-            compile (Optional[bool]): Run a compiled step: the Numba kernel on the CPU, a
-                Metal kernel on MPS and torch.compile on CUDA. None decides by the device and
-                the size of the fit.
+            compile (Optional[bool]): Run a compiled step: the Numba kernel on the CPU, and
+                a Metal or CUDA kernel on the GPU, or torch.compile where the GPU has no kernel.
+                None decides by the device and the size of the fit.
                 Ignored with an optimizer.
             knn_backend (str): Neighbour search: 'exact', 'nndescent' (approximate, needs
                 pynndescent) or 'auto', which picks nndescent above 100,000 points.
@@ -328,7 +328,7 @@ class FVHD(BaseEstimator):
     ) -> DensityField | None:
         if not self.spread or late_start is None or self.n_components != 2:
             return None
-        kernel = isinstance(backend, NativeBackend | MetalBackend)
+        kernel = isinstance(backend, NativeBackend | KernelBackend)
         return DensityField(self.spread, n_points, self._spread_every, kernel)
 
     def _validated_data(

@@ -39,7 +39,7 @@ class FVHDConfig(BaseModel):
     )
     compile: bool | None = Field(
         default=None,
-        description="Run a compiled step (Numba, Metal or torch.compile); None decides.",
+        description="Run a compiled step (Numba, Metal, CUDA or torch.compile); None decides.",
     )
     epochs: int = Field(default=2000, description="Number of optimization epochs.")
     eta: float = Field(default=0.2, description="Initial learning rate / Step size.")

@@ -4,7 +4,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor
 
-from . import metal, native
+from . import cuda, metal, native
 
 BLUR_RADIUS = 3
 MARGIN = BLUR_RADIUS + 1
@@ -53,6 +53,8 @@ def cloud_in_cell(x: Tensor, frame: Tensor, size: int) -> tuple[Tensor, Tensor]:
 def splat(x: Tensor, frame: Tensor, size: int, kernel: bool = False) -> Tensor:
     if kernel and x.device.type == "mps":
         return metal.splat(x, frame, size)
+    if kernel and x.device.type == "cuda":
+        return cuda.splat(x, frame, size)
     if kernel:
         return torch.from_numpy(native.splat(x.numpy(), frame.numpy(), size))
     index, weights = cloud_in_cell(x, frame, size)
@@ -69,7 +71,7 @@ class DensityField:
     """`strength` times the gradient of the blurred point density, per cell and relative
     to the mean count. The grid is fixed by the layout it first sees, and points outside
     it feel no force; the density is recomputed every `every` epochs, with the backend's
-    own kernel, Numba or Metal, if `kernel`."""
+    own kernel, Numba, Metal or CUDA, if `kernel`."""
 
     def __init__(self, strength: float, n_points: int, every: int, kernel: bool = False) -> None:
         self.strength = strength
