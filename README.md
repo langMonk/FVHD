@@ -63,7 +63,7 @@ Reducing the data to 50 dimensions first makes the neighbour search much cheaper
 | `nn` | 8 | Nearest neighbours per point. Raise it if FVHD warns that the graph is disconnected |
 | `epochs` | 2000 | Length of the fit. `epochs=1000, mutual_neighbors_epochs=200` fits faster, at a small cost in class purity; see [Choosing `epochs`](https://github.com/langMonk/FVHD/wiki/Parameters#choosing-epochs) |
 | `mutual_neighbors_epochs` | 300 | A late phase that separates the classes; `None` keeps more global structure instead |
-| `random_state` | `None` | Seed; the same seed repeats the embedding exactly on the CPU, and on MPS in 2 or 3 dimensions |
+| `random_state` | `None` | Seed; the same seed repeats the embedding exactly on the CPU, and on MPS and CUDA in 2 or 3 dimensions |
 
 All options are described in [Parameters](https://github.com/langMonk/FVHD/wiki/Parameters). A precomputed neighbour graph can replace `X`; see [Neighbour graphs](https://github.com/langMonk/FVHD/wiki/Neighbour-graphs).
 
