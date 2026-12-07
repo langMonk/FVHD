@@ -9,6 +9,7 @@ from fvhd.engine import Backend, CudaBackend, KernelBackend, MetalBackend, make_
 from fvhd.sampling import PartnerSampler, ShiftSampler, random_partners
 from fvhd.spread import DensityField, cloud_in_cell, splat
 
+pytestmark = pytest.mark.filterwarnings("error:The .* kernel failed:UserWarning")
 N_POINTS = 500
 X = np.random.default_rng(0).normal(size=(300, 6)).astype(np.float32)
 KERNELS = {"mps": (metal, MetalBackend), "cuda": (cuda, CudaBackend)}
