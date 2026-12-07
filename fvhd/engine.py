@@ -2,6 +2,8 @@ import sys
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import cached_property
+from types import ModuleType
 from typing import Any
 
 import numpy as np
@@ -9,7 +11,7 @@ import torch
 from joblib import effective_n_jobs
 from torch import Tensor
 
-from . import metal, native
+from . import cuda, gpu, metal, native
 from .sampling import PartnerSampler, ShiftSampler, shifted_partners
 from .spread import DensityField, bounds, field_force
 from .stress import Kernel, stress
@@ -171,8 +173,8 @@ def force_step(
     return x, velocity, eta, speeds, pushes
 
 
-def runs_metal(compile: bool | None, dims: int) -> bool:
-    return compile is not False and dims in metal.DIMENSIONS and metal.available()
+def runs_kernel(kernels: ModuleType, compile: bool | None, dims: int) -> bool:
+    return compile is not False and dims in kernels.DIMENSIONS and kernels.available()
 
 
 def pick_device(
@@ -184,7 +186,7 @@ def pick_device(
         return device
     if torch.cuda.is_available():
         return "cuda"
-    if runs_metal(compile, dims):
+    if runs_kernel(metal, compile, dims):
         return "mps"
     mps_after = MPS_AFTER if native.numba_installed() else NATIVE_AFTER
     if torch.backends.mps.is_available() and point_epochs >= mps_after:
@@ -237,9 +239,9 @@ class Backend:
 
     def sync(self) -> None:
         if self.device.type == "cuda":
-            torch.cuda.synchronize(self.device)
+            cuda.synchronize(self.device)
         elif self.device.type == "mps":
-            torch.mps.synchronize()
+            metal.synchronize(self.device)
 
 
 class NativeBackend:
@@ -456,20 +458,25 @@ class NativeBackend:
         pass
 
 
-class MetalBackend:
-    """MPS backend that runs fvhd.metal's kernel."""
+class KernelBackend:
+    """GPU backend that runs one epoch as one kernel, fvhd.metal's or fvhd.cuda's."""
 
     index_dtype = torch.int32
     per_column = False
     compiled = True
 
-    def __init__(self, device: str = "mps") -> None:
+    def __init__(self, device: str, kernels: ModuleType, name: str) -> None:
         self.device = torch.device(device)
+        self.kernels = kernels
+        self.name = name
         self._fallback: Backend | None = None
         self._graphs: dict[tuple[int, ...], tuple[Tensor, ...]] = {}
         self._pools: dict[int, tuple[Tensor, Tensor]] = {}
         self._buffers: tuple[Tensor, ...] = ()
-        self._unused = {
+
+    @cached_property
+    def _unused(self) -> dict[torch.dtype, Tensor]:
+        return {
             dtype: torch.zeros(1, dtype=dtype, device=self.device)
             for dtype in (torch.int32, torch.int64, torch.float32, torch.uint8)
         }
@@ -514,8 +521,9 @@ class MetalBackend:
             try:
                 return self._step(*arguments, **options)
             except Exception as error:
-                warnings.warn(f"The Metal kernel failed, running without it: {error}", stacklevel=3)
-                self._fallback = Backend(self.device.type, compile=False)
+                message = f"The {self.name} kernel failed, running without it: {error}"
+                warnings.warn(message, stacklevel=3)
+                self._fallback = Backend(str(self.device), compile=False)
         return self._fallback.step(*arguments, **options)
 
     def _step(
@@ -564,21 +572,21 @@ class MetalBackend:
         flags = sum(
             flag
             for flag, wanted in (
-                (metal.LATE, late),
-                (metal.CAUCHY, kernel == "cauchy"),
-                (metal.SHIFTED, shifted),
-                (metal.AVERAGE, average),
-                (metal.SPREAD, spread),
-                (metal.LIMIT, limit),
-                (metal.ETA_ON_DEVICE, on_device),
-                (metal.COLUMN_WEIGHTS, weights is not None and weights.shape[-1] == 1),
-                (metal.EDGE_WEIGHTS, weights is not None and weights.shape[-1] != 1),
-                (metal.ONE_WAY, reactions is not None),
+                (gpu.LATE, late),
+                (gpu.CAUCHY, kernel == "cauchy"),
+                (gpu.SHIFTED, shifted),
+                (gpu.AVERAGE, average),
+                (gpu.SPREAD, spread),
+                (gpu.LIMIT, limit),
+                (gpu.ETA_ON_DEVICE, on_device),
+                (gpu.COLUMN_WEIGHTS, weights is not None and weights.shape[-1] == 1),
+                (gpu.EDGE_WEIGHTS, weights is not None and weights.shape[-1] != 1),
+                (gpu.ONE_WAY, reactions is not None),
             )
             if wanted
         )
-        epoch = getattr(metal.library(), f"epoch{dims}")
-        epoch(
+        self.kernels.epoch(
+            dims,
             x,
             out,
             velocity,
@@ -632,7 +640,7 @@ class MetalBackend:
             index = neighbors.to(torch.int32).contiguous()
             if weights is not None:
                 weights = weights.to(torch.float32).contiguous()
-            reverse = metal.reverse_edges(index, weights, reactions)
+            reverse = gpu.reverse_edges(index, weights, reactions)
             unused = self._unused[torch.float32]
             returned = self._unused[torch.uint8] if reactions is None else reactions.to(torch.uint8)
             self._graphs[key] = (index, unused if weights is None else weights, returned, *reverse)
@@ -640,14 +648,24 @@ class MetalBackend:
 
     def _pool(self, pool: Tensor) -> tuple[Tensor, Tensor]:
         if pool.data_ptr() not in self._pools:
-            self._pools[pool.data_ptr()] = metal.reverse_pool(pool)
+            self._pools[pool.data_ptr()] = gpu.reverse_pool(pool)
         return self._pools[pool.data_ptr()]
 
     def sync(self) -> None:
-        torch.mps.synchronize()
+        self.kernels.synchronize(self.device)
 
 
-AnyBackend = Backend | NativeBackend | MetalBackend
+class MetalBackend(KernelBackend):
+    def __init__(self, device: str = "mps") -> None:
+        super().__init__(device, metal, "Metal")
+
+
+class CudaBackend(KernelBackend):
+    def __init__(self, device: str = "cuda") -> None:
+        super().__init__(device, cuda, "CUDA")
+
+
+AnyBackend = Backend | NativeBackend | KernelBackend
 
 
 def make_backend(
@@ -658,8 +676,10 @@ def make_backend(
     dims: int = 2,
 ) -> AnyBackend:
     kind = torch.device(device).type
-    if kind == "mps" and runs_metal(compile, dims):
+    if kind == "mps" and runs_kernel(metal, compile, dims):
         return MetalBackend(device)
+    if kind == "cuda" and runs_kernel(cuda, compile, dims):
+        return CudaBackend(device)
     if kind != "cpu":
         return Backend(device, compile, point_epochs)
     wanted = compile or (compile is None and point_epochs >= NATIVE_AFTER)

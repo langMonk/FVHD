@@ -4,14 +4,24 @@ import numpy as np
 import pytest
 import torch
 
-from fvhd import FVHD, metal
-from fvhd.engine import Backend, MetalBackend, make_backend
+from fvhd import FVHD, cuda, gpu, metal
+from fvhd.engine import Backend, CudaBackend, KernelBackend, MetalBackend, make_backend
 from fvhd.sampling import PartnerSampler, ShiftSampler, random_partners
 from fvhd.spread import DensityField, cloud_in_cell, splat
 
-pytestmark = pytest.mark.skipif(not metal.available(), reason="needs MPS")
 N_POINTS = 500
 X = np.random.default_rng(0).normal(size=(300, 6)).astype(np.float32)
+KERNELS = {"mps": (metal, MetalBackend), "cuda": (cuda, CudaBackend)}
+
+
+@pytest.fixture(
+    params=[
+        pytest.param("mps", marks=pytest.mark.skipif(not metal.available(), reason="needs MPS")),
+        pytest.param("cuda", marks=pytest.mark.skipif(not cuda.available(), reason="needs CUDA")),
+    ]
+)
+def device(request):
+    return request.param
 
 
 def run(device, dims, kernel, late, weighted, shifted, limit, autoadapt, spread=False, flip=False):
@@ -39,7 +49,7 @@ def run(device, dims, kernel, late, weighted, shifted, limit, autoadapt, spread=
     pushes = torch.randn(N_POINTS, dims, generator=generator)
     field, frame = DensityField(0.5, N_POINTS, 1).update(x, 0) if spread else (None, None)
 
-    backend = Backend("cpu", compile=False) if device == "cpu" else MetalBackend()
+    backend = Backend("cpu", compile=False) if device == "cpu" else KERNELS[device][1]()
     move = backend.device
 
     def index(tensor):
@@ -83,9 +93,9 @@ def run(device, dims, kernel, late, weighted, shifted, limit, autoadapt, spread=
     return [value.cpu() for value in (x, velocity, eta, pushes)]
 
 
-def assert_same_step(*options, **keywords):
+def assert_same_step(device, *options, **keywords):
     expected = run("cpu", *options, **keywords)
-    found = run("mps", *options, **keywords)
+    found = run(device, *options, **keywords)
     for value, reference in zip(found, expected):
         np.testing.assert_allclose(value, reference, rtol=1e-5, atol=1e-4)
     return expected
@@ -95,31 +105,31 @@ def assert_same_step(*options, **keywords):
 @pytest.mark.parametrize(
     "options", list(itertools.product(["stress", "cauchy"], *[[False, True]] * 5))
 )
-def test_the_kernel_takes_the_same_step_as_torch(dims, options):
-    assert_same_step(dims, *options)
+def test_the_kernel_takes_the_same_step_as_torch(device, dims, options):
+    assert_same_step(device, dims, *options)
 
 
-def test_positions_stored_by_column_take_the_same_step_as_torch():
-    assert_same_step(2, "stress", True, False, False, True, False, flip=True)
+def test_positions_stored_by_column_take_the_same_step_as_torch(device):
+    assert_same_step(device, 2, "stress", True, False, False, True, False, flip=True)
 
 
 @pytest.mark.parametrize("late", [False, True])
-def test_one_weight_per_column_takes_the_same_step_as_torch(late):
-    assert_same_step(2, "stress", late, "column", False, True, False)
+def test_one_weight_per_column_takes_the_same_step_as_torch(device, late):
+    assert_same_step(device, 2, "stress", late, "column", False, True, False)
 
 
 @pytest.mark.parametrize("shifted", [False, True])
-def test_the_kernel_spreads_like_torch(shifted):
-    expected = assert_same_step(2, "stress", True, False, shifted, True, False, spread=True)
+def test_the_kernel_spreads_like_torch(device, shifted):
+    expected = assert_same_step(device, 2, "stress", True, False, shifted, True, False, spread=True)
     plain = run("cpu", 2, "stress", True, False, shifted, True, False)
 
     assert not np.allclose(expected[0], plain[0], atol=1e-3)
 
 
-def test_the_reverse_lists_match_a_stable_sort():
+def test_the_reverse_lists_match_a_stable_sort(device):
     ends = torch.randint(0, 1000, (8, 1000), generator=torch.Generator().manual_seed(0))
     ends[:, :300] = 5
-    starts, slots = metal.inverse(ends.to("mps"), 1000)
+    starts, slots = gpu.inverse(ends.to(device), 1000)
 
     order = torch.sort(ends.reshape(-1), stable=True).indices
     counts = torch.bincount(ends.reshape(-1), minlength=1000)
@@ -127,12 +137,12 @@ def test_the_reverse_lists_match_a_stable_sort():
     np.testing.assert_array_equal(starts.cpu()[1:], counts.cumsum(0))
 
 
-def test_the_density_matches_an_exact_scatter():
+def test_the_density_matches_an_exact_scatter(device):
     x = torch.randn((3000, 2), generator=torch.Generator().manual_seed(0))
     x[:500] = 0.3
     x[500:1000] = 40.0
     frame = torch.tensor([-3.0, -3.0, 5.0])
-    found = splat(x.to("mps"), frame.to("mps"), 40, kernel=True).cpu()
+    found = splat(x.to(device), frame.to(device), 40, kernel=True).cpu()
 
     index, weights = cloud_in_cell(x, frame, 40)
     exact = torch.zeros(40 * 40, dtype=torch.float64)
@@ -141,30 +151,34 @@ def test_the_density_matches_an_exact_scatter():
     assert found.sum() == pytest.approx(len(x))
 
 
-def test_a_failing_kernel_falls_back_to_torch(monkeypatch):
+def test_a_failing_kernel_falls_back_to_torch(device, monkeypatch):
     def broken(*args):
         raise RuntimeError("no kernel")
 
-    monkeypatch.setattr(metal, "reverse_edges", broken)
+    monkeypatch.setattr(gpu, "reverse_edges", broken)
     with pytest.warns(UserWarning, match="running without it"):
-        embedding = FVHD(epochs=20, device="mps", verbose=False, random_state=0).fit_transform(X)
+        embedding = FVHD(epochs=20, device=device, verbose=False, random_state=0).fit_transform(X)
 
     assert np.isfinite(embedding).all()
 
 
-def test_the_mps_backend_is_chosen_by_compile_and_dimensions(monkeypatch):
-    assert isinstance(make_backend("mps", None, 0), MetalBackend)
-    assert isinstance(make_backend("mps", True, 0, dims=3), MetalBackend)
-    assert isinstance(make_backend("mps", False, 0), Backend)
-    assert isinstance(make_backend("mps", None, 0, dims=4), Backend)
-    monkeypatch.setattr(metal, "available", lambda: False)
-    assert isinstance(make_backend("mps", None, 0), Backend)
+@pytest.mark.parametrize("kind", KERNELS)
+def test_the_kernel_backend_is_chosen_by_compile_and_dimensions(kind, monkeypatch):
+    kernels, kernel_backend = KERNELS[kind]
+    monkeypatch.setattr(kernels, "available", lambda: True)
+
+    assert isinstance(make_backend(kind, None, 0), kernel_backend)
+    assert isinstance(make_backend(kind, True, 0, dims=3), kernel_backend)
+    assert type(make_backend(kind, False, 0)) is Backend
+    assert type(make_backend(kind, None, 0, dims=4)) is Backend
+    monkeypatch.setattr(kernels, "available", lambda: False)
+    assert not isinstance(make_backend(kind, None, 0), KernelBackend)
 
 
 @pytest.mark.parametrize("options", [{}, {"rn_targets": "unit"}, {"schedule": "autoadapt"}])
-def test_a_seed_repeats_the_embedding(options):
+def test_a_seed_repeats_the_embedding(device, options):
     def fit():
-        model = FVHD(epochs=60, device="mps", verbose=False, random_state=0, **options)
+        model = FVHD(epochs=60, device=device, verbose=False, random_state=0, **options)
         return model.fit_transform(X)
 
     np.testing.assert_array_equal(fit(), fit())
