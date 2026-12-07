@@ -11,9 +11,10 @@ from torch.optim import Optimizer
 
 from .config import FVHDConfig, RandomTargets, Schedule
 from .engine import (
-    Backend,
+    AnyBackend,
     DeviceGraph,
     Engine,
+    MetalBackend,
     Motion,
     NativeBackend,
     make_backend,
@@ -148,8 +149,9 @@ class FVHD(BaseEstimator):
             kernel (str): Force law along the edges: 'stress' or the heavy-tailed 'cauchy'.
             rn_targets (str): Target distance of random pairs: 'distance' scales their
                 distance in X to a mean of 1, 'unit' uses 1. Ignored with kernel='cauchy'.
-            compile (Optional[bool]): Run a compiled step: the Numba kernel on the CPU,
-                torch.compile on a GPU. None decides by the device and the size of the fit.
+            compile (Optional[bool]): Run a compiled step: the Numba kernel on the CPU, a
+                Metal kernel on MPS and torch.compile on CUDA. None decides by the device and
+                the size of the fit.
                 Ignored with an optimizer.
             knn_backend (str): Neighbour search: 'exact', 'nndescent' (approximate, needs
                 pynndescent) or 'auto', which picks nndescent above 100,000 points.
@@ -317,11 +319,11 @@ class FVHD(BaseEstimator):
         )
 
     def _density_field(
-        self, n_points: int, late_start: int | None, backend: Backend | NativeBackend
+        self, n_points: int, late_start: int | None, backend: AnyBackend
     ) -> DensityField | None:
         if not self.spread or late_start is None or self.n_components != 2:
             return None
-        kernel = isinstance(backend, NativeBackend)
+        kernel = isinstance(backend, NativeBackend | MetalBackend)
         return DensityField(self.spread, n_points, self._spread_every, kernel)
 
     def _validated_data(
@@ -354,7 +356,7 @@ class FVHD(BaseEstimator):
         nn_idx: np.ndarray,
         late_idx: np.ndarray | None,
         nn_weights: np.ndarray | None,
-        backend: Backend | NativeBackend,
+        backend: AnyBackend,
     ) -> DeviceGraph:
         def columns(array: np.ndarray, dtype: torch.dtype) -> Tensor:
             rows = np.ascontiguousarray(array[:, : self.nn].T)
@@ -377,7 +379,7 @@ class FVHD(BaseEstimator):
         X: np.ndarray | None,
         rn_idx: np.ndarray | None,
         n_points: int,
-        backend: Backend | NativeBackend,
+        backend: AnyBackend,
         generator: torch.Generator | None,
     ) -> PartnerSampler | ShiftSampler:
         device, dtype = backend.device, backend.index_dtype

@@ -1,8 +1,10 @@
+import warnings
+
 import torch
 import torch.nn.functional as F
 from torch import Tensor
 
-from . import native
+from . import metal, native
 
 BLUR_RADIUS = 3
 MARGIN = BLUR_RADIUS + 1
@@ -41,6 +43,8 @@ def cloud_in_cell(x: Tensor, frame: Tensor, size: int) -> tuple[Tensor, Tensor]:
 
 
 def splat(x: Tensor, frame: Tensor, size: int, kernel: bool = False) -> Tensor:
+    if kernel and x.device.type == "mps":
+        return metal.splat(x, frame, size)
     if kernel:
         return torch.from_numpy(native.splat(x.numpy(), frame.numpy(), size))
     index, weights = cloud_in_cell(x, frame, size)
@@ -56,8 +60,8 @@ def field_force(field: Tensor, frame: Tensor, x: Tensor) -> Tensor:
 class DensityField:
     """`strength` times the gradient of the blurred point density, per cell and relative
     to the mean count. The grid is fixed by the layout it first sees, and points outside
-    it feel no force; the density is recomputed every `every` epochs, with the Numba
-    kernel if `kernel`."""
+    it feel no force; the density is recomputed every `every` epochs, with the backend's
+    own kernel, Numba or Metal, if `kernel`."""
 
     def __init__(self, strength: float, n_points: int, every: int, kernel: bool = False) -> None:
         self.strength = strength
@@ -87,5 +91,13 @@ class DensityField:
         if self.slopes is None:
             scale = self.strength * self.cells**2 / len(x)
             self.slopes = (scale * SLOPES).to(x.device, x.dtype)
-        density = splat(x, frame, size, self.kernel).view(1, 1, size, size)
+        try:
+            density = splat(x, frame, size, self.kernel)
+        except Exception as error:
+            if not self.kernel:
+                raise
+            warnings.warn(f"The density kernel failed, running without it: {error}", stacklevel=2)
+            self.kernel = False
+            density = splat(x, frame, size)
+        density = density.view(1, 1, size, size)
         return F.conv2d(density, self.slopes, padding=BLUR_RADIUS)[0]

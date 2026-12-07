@@ -9,7 +9,7 @@ import torch
 from joblib import effective_n_jobs
 from torch import Tensor
 
-from . import native
+from . import metal, native
 from .sampling import PartnerSampler, ShiftSampler, shifted_partners
 from .spread import DensityField, field_force
 from .stress import Kernel, stress
@@ -421,14 +421,203 @@ class NativeBackend:
         pass
 
 
+class MetalBackend:
+    """MPS backend that runs fvhd.metal's kernel."""
+
+    index_dtype = torch.int32
+    per_column = False
+    compiled = True
+
+    def __init__(self, device: str = "mps") -> None:
+        self.device = torch.device(device)
+        self._fallback: Backend | None = None
+        self._graphs: dict[tuple[int, int], tuple[Tensor, ...]] = {}
+        self._pools: dict[int, tuple[Tensor, Tensor]] = {}
+        self._buffers: tuple[Tensor, ...] = ()
+        self._unused = {
+            dtype: torch.zeros(1, dtype=dtype, device=self.device)
+            for dtype in (torch.int32, torch.int64, torch.float32)
+        }
+
+    def step(
+        self,
+        x: Tensor,
+        velocity: Tensor,
+        eta: Tensor,
+        speeds: Tensor,
+        neighbors: Tensor,
+        pool: Tensor,
+        pool_targets: Tensor,
+        rows: Tensor,
+        weights: Tensor | None,
+        params: Tensor,
+        *,
+        kernel: Kernel,
+        late: bool,
+        limit: bool,
+        autoadapt: bool,
+        shifted: bool = False,
+        pushes: Tensor | None = None,
+        field: Tensor | None = None,
+        frame: Tensor | None = None,
+        may_compile: bool = False,
+    ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor | None]:
+        arguments = (x, velocity, eta, speeds, neighbors, pool, pool_targets, rows, weights, params)
+        options: dict[str, Any] = {
+            "kernel": kernel,
+            "late": late,
+            "limit": limit,
+            "autoadapt": autoadapt,
+            "shifted": shifted,
+            "pushes": pushes,
+            "field": field,
+            "frame": frame,
+        }
+        if self._fallback is None:
+            try:
+                return self._step(*arguments, **options)
+            except Exception as error:
+                warnings.warn(f"The Metal kernel failed, running without it: {error}", stacklevel=3)
+                self._fallback = Backend(self.device.type, compile=False)
+        return self._fallback.step(*arguments, **options)
+
+    def _step(
+        self,
+        x,
+        velocity,
+        eta,
+        speeds,
+        neighbors,
+        pool,
+        pool_targets,
+        rows,
+        weights,
+        params,
+        *,
+        kernel,
+        late,
+        limit,
+        autoadapt,
+        shifted,
+        pushes,
+        field,
+        frame,
+    ):
+        n_points, dims = x.shape
+        x, velocity, pool, pool_targets = (
+            tensor.contiguous() for tensor in (x, velocity, pool, pool_targets)
+        )
+        pushes = None if pushes is None else pushes.contiguous()
+        out, speed, squared = self._work(x)
+        neighbors, edge_weights, reverse_starts, reverse_points, reverse_weights = self._graph(
+            neighbors, weights
+        )
+        unused_int, unused_float = self._unused[torch.int32], self._unused[torch.float32]
+        if shifted:
+            order, position, shifts = pool, pool_targets, rows
+            pool, pool_targets, chosen = unused_int, unused_float, self._unused[torch.int64]
+            pool_starts = pool_sources = unused_int
+        else:
+            pool_starts, pool_sources = self._pool(pool)
+            chosen, order, position, shifts = rows.long(), unused_int, unused_int, unused_int
+        average = late and pushes is not None
+        spread = field is not None and frame is not None
+        on_device = eta.device.type != "cpu"
+        flags = sum(
+            flag
+            for flag, wanted in (
+                (metal.LATE, late),
+                (metal.CAUCHY, kernel == "cauchy"),
+                (metal.SHIFTED, shifted),
+                (metal.AVERAGE, average),
+                (metal.SPREAD, spread),
+                (metal.LIMIT, limit),
+                (metal.ETA_ON_DEVICE, on_device),
+                (metal.COLUMN_WEIGHTS, weights is not None and weights.shape[-1] == 1),
+                (metal.EDGE_WEIGHTS, weights is not None and weights.shape[-1] != 1),
+            )
+            if wanted
+        )
+        epoch = getattr(metal.library(), f"epoch{dims}")
+        epoch(
+            x,
+            out,
+            velocity,
+            pushes if average else unused_float,
+            neighbors,
+            edge_weights,
+            reverse_starts,
+            reverse_points,
+            reverse_weights,
+            pool,
+            pool_targets,
+            pool_starts,
+            pool_sources,
+            chosen,
+            order,
+            position,
+            shifts,
+            field if spread else unused_float,
+            frame if spread else unused_float,
+            params,
+            eta if on_device else unused_float,
+            speed,
+            squared,
+            n_points,
+            len(neighbors),
+            len(rows),
+            field.shape[-1] if spread else 0,
+            flags,
+            0.0 if on_device else float(eta),
+            threads=n_points,
+        )
+        if autoadapt:
+            eta, speeds = adapt(eta, speeds, speed.max(), squared.mean(), late)
+        return out, velocity, eta, speeds, pushes
+
+    def _work(self, x: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+        if not self._buffers or self._buffers[0].shape != x.shape:
+            speed = torch.empty(len(x), device=x.device)
+            positions = torch.empty_like(x), torch.empty_like(x)
+            self._buffers = (*positions, speed, torch.empty_like(speed))
+        first, second, speed, squared = self._buffers
+        out = second if x.data_ptr() == first.data_ptr() else first
+        return out, speed, squared
+
+    def _graph(self, neighbors: Tensor, weights: Tensor | None) -> tuple[Tensor, ...]:
+        key = (neighbors.data_ptr(), 0 if weights is None else weights.data_ptr())
+        if key not in self._graphs:
+            index = neighbors.to(torch.int32).contiguous()
+            if weights is not None:
+                weights = weights.to(torch.float32).contiguous()
+            reverse = metal.reverse_edges(index, weights)
+            unused = self._unused[torch.float32]
+            self._graphs[key] = (index, unused if weights is None else weights, *reverse)
+        return self._graphs[key]
+
+    def _pool(self, pool: Tensor) -> tuple[Tensor, Tensor]:
+        if pool.data_ptr() not in self._pools:
+            self._pools[pool.data_ptr()] = metal.reverse_pool(pool)
+        return self._pools[pool.data_ptr()]
+
+    def sync(self) -> None:
+        torch.mps.synchronize()
+
+
+AnyBackend = Backend | NativeBackend | MetalBackend
+
+
 def make_backend(
     device: str,
     compile: bool | None,
     point_epochs: float,
     n_jobs: int | None = -1,
     dims: int = 2,
-) -> "Backend | NativeBackend":
-    if torch.device(device).type != "cpu":
+) -> AnyBackend:
+    kind = torch.device(device).type
+    if kind == "mps" and compile is not False and dims in metal.DIMENSIONS and metal.available():
+        return MetalBackend(device)
+    if kind != "cpu":
         return Backend(device, compile, point_epochs)
     wanted = compile or (compile is None and point_epochs >= NATIVE_AFTER)
     if wanted and native.numba_installed() and dims in native.DIMENSIONS:
@@ -443,7 +632,7 @@ def make_backend(
 class Engine:
     def __init__(
         self,
-        backend: Backend | NativeBackend,
+        backend: AnyBackend,
         positions: Tensor,
         graph: DeviceGraph,
         sampler: PartnerSampler | ShiftSampler,
