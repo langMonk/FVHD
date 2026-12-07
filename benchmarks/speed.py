@@ -71,7 +71,7 @@ def peak_bytes(
         torch.cuda.reset_peak_memory_stats()
         fit()
         return torch.cuda.max_memory_allocated()
-    if device == "mps" and not compile:
+    if device == "mps":
         with MpsPeak() as tracker:
             fit()
         return tracker.peak

@@ -38,7 +38,8 @@ class FVHDConfig(BaseModel):
         default=1.5, gt=0, description="Power of the distance targets before scaling to mean 1."
     )
     compile: bool | None = Field(
-        default=None, description="Compile the step; None decides by device and size."
+        default=None,
+        description="Run a compiled step (Numba, Metal or torch.compile); None decides.",
     )
     epochs: int = Field(default=2000, description="Number of optimization epochs.")
     eta: float = Field(default=0.2, description="Initial learning rate / Step size.")

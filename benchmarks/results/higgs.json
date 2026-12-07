@@ -1,7 +1,7 @@
 {
  "meta": {
   "fvhd": "0.3.0",
-  "commit": "a977aebfb67becc9db5eca4d2239bb962611f9f9",
+  "commit": "6c61189c0acd0494b9392188e0c54ae9a5905f05",
   "dirty": false,
   "python": "3.14.5",
   "torch": "2.10.0",
@@ -11,7 +11,8 @@
    "openTSNE": "1.0.4",
    "pacmap": "0.9.1",
    "trimap": null
-  }
+  },
+  "others_from": "a977aebfb67becc9db5eca4d2239bb962611f9f9"
  },
  "settings": {
   "device": "mps",
@@ -27,22 +28,22 @@
    "dims": 28,
    "method": "fvhd",
    "seed": 0,
-   "graph_s": 79.509,
-   "embed_s": 135.733,
+   "graph_s": 75.383,
+   "embed_s": 82.382,
    "scores": {
-    "cf2": 0.56079,
-    "cf10": 0.54308,
-    "cf100": 0.53257,
-    "cf": 0.53642,
-    "auc_rnx": 0.10569,
-    "qnx15": 0.05247,
-    "trust15": 0.82268,
-    "cont15": 0.96917,
-    "trust50": 0.81744,
-    "cont50": 0.95996,
-    "auc_gnn": -0.04073,
-    "triplet": 0.67163,
-    "spearman": 0.58457
+    "cf2": 0.561,
+    "cf10": 0.54312,
+    "cf100": 0.53267,
+    "cf": 0.53653,
+    "auc_rnx": 0.10599,
+    "qnx15": 0.05167,
+    "trust15": 0.83169,
+    "cont15": 0.96982,
+    "trust50": 0.81951,
+    "cont50": 0.96083,
+    "auc_gnn": -0.03768,
+    "triplet": 0.67112,
+    "spearman": 0.58377
    }
   },
   {
