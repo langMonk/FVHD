@@ -63,8 +63,12 @@ def _sorted_by_owner(owner: NDArray, other: NDArray, weight: NDArray, n_points: 
     return starts, others, weights
 
 
-def pull_graph(neighbors: NDArray, weights: NDArray | None) -> tuple[NDArray, NDArray, NDArray]:
-    """CSR of every edge each point takes part in, from both ends; self edges dropped."""
+def pull_graph(
+    neighbors: NDArray, weights: NDArray | None, reactions: NDArray | None = None, one_way=1.0
+) -> tuple[NDArray, NDArray, NDArray]:
+    """CSR of every edge each point takes part in: its own, with `one_way` times the weight
+    where `reactions` is not set, and those of the points that list it where it is; self
+    edges dropped."""
     count, n_points = neighbors.shape
     points = np.broadcast_to(np.arange(n_points), neighbors.shape).ravel()
     ends = neighbors.ravel()
@@ -73,9 +77,13 @@ def pull_graph(neighbors: NDArray, weights: NDArray | None) -> tuple[NDArray, ND
     else:
         edge_weights = np.broadcast_to(weights, neighbors.shape).ravel()
     real = points != ends
-    owner = np.concatenate([points[real], ends[real]])
-    other = np.concatenate([ends[real], points[real]])
-    both = np.concatenate([edge_weights[real], edge_weights[real]]).astype(np.float32)
+    back, own = real, edge_weights
+    if reactions is not None:
+        returned = reactions.ravel().astype(bool)
+        back, own = real & returned, np.where(returned, edge_weights, one_way * edge_weights)
+    owner = np.concatenate([points[real], ends[back]])
+    other = np.concatenate([ends[real], points[back]])
+    both = np.concatenate([own[real], edge_weights[back]]).astype(np.float32)
     return _sorted_by_owner(owner, other, both, n_points)
 
 
@@ -176,6 +184,7 @@ def epoch(
     frame,
     spread,
     c,
+    tail,
     momentum,
     gain,
     max_speed,
@@ -187,8 +196,8 @@ def epoch(
     """One epoch in 2 or 3 dimensions; writes the new positions to x_out. `chosen` holds
     pool rows, or shifts of `order` when `shifted`. With `average`, the random pairs push
     with their running average in `pushes`. With `spread`, the density `field` on the grid
-    `frame` adds its force. Forces are summed in scalars, which the compiler keeps in
-    registers."""
+    `frame` adds its force. The late pull stays constant up to `tail`. Forces are summed in
+    scalars, which the compiler keeps in registers."""
     n_points = x.shape[0]
     three = x.shape[1] == 3
     for i in prange(n_points):
@@ -198,7 +207,11 @@ def epoch(
             strength = weights[edge]
             if late or cauchy:
                 distance = np.sqrt(dx * dx + dy * dy + dz * dz) + EPS
-                strength *= 1.0 / distance if late else 2.0 / (2.0 + distance * distance)
+                if late:
+                    inverse = 1.0 / distance
+                    strength *= inverse * min(1.0, tail * inverse)
+                else:
+                    strength *= 2.0 / (2.0 + distance * distance)
             fx += strength * dx
             fy += strength * dy
             fz += strength * dz

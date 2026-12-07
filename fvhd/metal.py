@@ -8,9 +8,18 @@ import torch
 from torch import Tensor
 
 DIMENSIONS = (2, 3)
-LATE, CAUCHY, SHIFTED, AVERAGE, SPREAD, LIMIT, ETA_ON_DEVICE, COLUMN_WEIGHTS, EDGE_WEIGHTS = (
-    1 << bit for bit in range(9)
-)
+(
+    LATE,
+    CAUCHY,
+    SHIFTED,
+    AVERAGE,
+    SPREAD,
+    LIMIT,
+    ETA_ON_DEVICE,
+    COLUMN_WEIGHTS,
+    EDGE_WEIGHTS,
+    ONE_WAY,
+) = (1 << bit for bit in range(10))
 
 SOURCE = """
 #include <metal_stdlib>
@@ -19,12 +28,13 @@ using namespace metal;
 constant float EPS = 1e-8f;
 constant float UNITS = 16777216.0f;
 constant int LATE = 1, CAUCHY = 2, SHIFTED = 4, AVERAGE = 8, SPREAD = 16, LIMIT = 32,
-             ETA_ON_DEVICE = 64, COLUMN_WEIGHTS = 128, EDGE_WEIGHTS = 256;
+             ETA_ON_DEVICE = 64, COLUMN_WEIGHTS = 128, EDGE_WEIGHTS = 256, ONE_WAY = 512;
 
 template <typename V>
-inline V pull(V d, float weight, int flags) {
+inline V pull(V d, float weight, float tail, int flags) {
     if (flags & LATE) {
-        weight /= length(d) + EPS;
+        float inverse = 1.0f / (length(d) + EPS);
+        weight *= inverse * min(1.0f, tail * inverse);
     } else if (flags & CAUCHY) {
         float distance = length(d) + EPS;
         weight *= 2.0f / (2.0f + distance * distance);
@@ -68,7 +78,7 @@ template <typename V, typename P>
 inline void step(
     uint i,
     device const P* x, device P* x_out, device P* velocity, device P* pushes,
-    device const int* neighbors, device const float* weights,
+    device const int* neighbors, device const float* weights, device const uchar* returned,
     device const int* reverse_starts, device const int* reverse_points,
     device const float* reverse_weights,
     device const int* pool, device const float* targets,
@@ -82,16 +92,18 @@ inline void step(
     if ((int)i >= n) return;
     V xi = V(x[i]);
     V force = V(0.0f);
+    float tail = params[6];
     for (int r = 0; r < k; ++r) {
         uint e = r * n + i;
         float weight = (flags & EDGE_WEIGHTS) ? weights[e]
                      : (flags & COLUMN_WEIGHTS) ? weights[r] : 1.0f;
-        force += pull(xi - V(x[neighbors[e]]), weight, flags);
+        if ((flags & ONE_WAY) && !returned[e]) weight *= params[7];
+        force += pull(xi - V(x[neighbors[e]]), weight, tail, flags);
     }
     bool weighted = flags & (EDGE_WEIGHTS | COLUMN_WEIGHTS);
     for (int s = reverse_starts[i]; s < reverse_starts[i + 1]; ++s) {
         float weight = weighted ? reverse_weights[s] : 1.0f;
-        force += pull(xi - V(x[reverse_points[s]]), weight, flags);
+        force += pull(xi - V(x[reverse_points[s]]), weight, tail, flags);
     }
 
     float c = params[2];
@@ -137,6 +149,7 @@ inline void step(
 kernel void NAME(                                                                           \\
     device const P* x, device P* x_out, device P* velocity, device P* pushes,              \\
     device const int* neighbors, device const float* weights,                              \\
+    device const uchar* returned,                                                          \\
     device const int* reverse_starts, device const int* reverse_points,                    \\
     device const float* reverse_weights,                                                   \\
     device const int* pool, device const float* targets,                                   \\
@@ -149,7 +162,7 @@ kernel void NAME(                                                               
     constant int& flags, constant float& eta,                                              \\
     uint i [[thread_position_in_grid]])                                                    \\
 {                                                                                           \\
-    step<V, P>(i, x, x_out, velocity, pushes, neighbors, weights, reverse_starts,           \\
+    step<V, P>(i, x, x_out, velocity, pushes, neighbors, weights, returned, reverse_starts, \\
                reverse_points, reverse_weights, pool, targets, pool_starts, pool_sources,   \\
                rows, order, position, shifts, field, frame, params, eta_on_device, speed,   \\
                squared, n, k, count, size, flags, eta);                                     \\
@@ -195,18 +208,25 @@ def library():
     return torch.mps.compile_shader(SOURCE)
 
 
-def inverse(ends: Tensor, n_points: int) -> tuple[Tensor, Tensor]:
-    """CSR of the positions in `ends` that hold each point, in increasing order."""
+def inverse(ends: Tensor, n_points: int, kept: Tensor | None = None) -> tuple[Tensor, Tensor]:
+    """CSR of the positions in `ends` that hold each point, in increasing order. Positions
+    outside `kept` sort last, counted as zero weights: bincount on MPS fills one bucket serially."""
     ends = ends.reshape(-1)
+    weights = None if kept is None else kept.reshape(-1).to(torch.float32)
     starts = torch.zeros(n_points + 1, dtype=torch.int32, device=ends.device)
-    starts[1:] = torch.bincount(ends, minlength=n_points).cumsum(0)
+    starts[1:] = torch.bincount(ends, weights, minlength=n_points).long().cumsum(0)
+    if kept is not None:
+        ends = torch.where(kept.reshape(-1), ends, n_points)
     return starts, torch.argsort(ends, stable=True).to(torch.int32)
 
 
-def reverse_edges(neighbors: Tensor, weights: Tensor | None) -> tuple[Tensor, Tensor, Tensor]:
-    """For each point, the points that list it as a neighbour, and those edges' weights."""
+def reverse_edges(
+    neighbors: Tensor, weights: Tensor | None, reactions: Tensor | None = None
+) -> tuple[Tensor, Tensor, Tensor]:
+    """For each point, the points that list it as a neighbour where `reactions` is set,
+    and those edges' weights."""
     count, n_points = neighbors.shape
-    starts, slots = inverse(neighbors, n_points)
+    starts, slots = inverse(neighbors, n_points, reactions)
     if weights is None:
         return starts, slots % n_points, torch.zeros(1, device=neighbors.device)
     edge_weights = weights.expand(count, n_points).reshape(-1)

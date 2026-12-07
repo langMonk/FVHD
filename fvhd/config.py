@@ -55,10 +55,10 @@ class FVHDConfig(BaseModel):
     velocity_limit: bool = Field(default=True, description="Enable velocity limiting.")
     verbose: bool = Field(default=True, description="Enable verbose output.")
     mutual_neighbors_epochs: int | None = Field(
-        default=300, description="Epochs to use mutual neighbors graph."
+        default=300, description="Length of the late phase, which favours mutual neighbors."
     )
     mutual_helper_factor: int = Field(
-        default=4, description="Helper graph size for the mutual filter, in multiples of nn."
+        default=4, description="Neighbors searched to tell mutual edges, in multiples of nn."
     )
     shared_neighbors: int | None = Field(
         default=None,

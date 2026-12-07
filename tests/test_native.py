@@ -22,6 +22,7 @@ def run(backend, dims, kernel, late, weighted, shifted, limit, autoadapt, spread
     neighbors[:, :20] = torch.arange(20)
     shape = (8, 1) if weighted == "column" else (8, N_POINTS)
     weights = torch.rand(shape, generator=generator) + 0.5 if weighted else None
+    reactions = torch.rand((8, N_POINTS), generator=generator) < 0.7 if late else None
     if shifted:
         cpu = torch.device("cpu")
         sampler = ShiftSampler.random(N_POINTS, 2, 1, cpu, torch.int64, generator, generator)
@@ -29,7 +30,7 @@ def run(backend, dims, kernel, late, weighted, shifted, limit, autoadapt, spread
         pool = random_partners(N_POINTS, 32, generator=generator)
         targets = torch.rand(32, N_POINTS, generator=generator) + 0.5
         sampler = PartnerSampler(pool, targets, 2, 1, generator)
-    params = torch.tensor([0.9, 0.3, 2.0, 1.0 if limit else 0.0, 0.95, 0.8])
+    params = torch.tensor([0.9, 0.3, 2.0, 1.0 if limit else 0.0, 0.95, 0.8, 0.7, 0.4])
     eta, speeds = torch.tensor(0.2), torch.zeros(10)
     pushes = torch.randn(N_POINTS, dims, generator=generator)
     field, frame = DensityField(0.5, N_POINTS, 1).update(x, 0) if spread else (None, None)
@@ -51,6 +52,7 @@ def run(backend, dims, kernel, late, weighted, shifted, limit, autoadapt, spread
             pushes=pushes,
             field=field,
             frame=frame,
+            reactions=reactions,
         )
     return x, velocity, eta, pushes
 
