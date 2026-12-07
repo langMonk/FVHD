@@ -1,0 +1,49 @@
+{
+ "meta": {
+  "fvhd": "0.3.0",
+  "commit": "35c4d778b71cf7d06062be3f4d5d9f927e372a47",
+  "dirty": false,
+  "python": "3.14.5",
+  "torch": "2.10.0",
+  "platform": "Darwin arm64",
+  "baselines": {
+   "umap-learn": "0.6.0",
+   "openTSNE": "1.0.4",
+   "pacmap": "0.9.1",
+   "trimap": null
+  }
+ },
+ "settings": {
+  "device": "cpu",
+  "seeds": 1,
+  "max_samples": 11000000,
+  "pca": 50,
+  "anchors": 1000
+ },
+ "runs": [
+  {
+   "dataset": "higgs",
+   "n": 11000000,
+   "dims": 28,
+   "method": "fvhd",
+   "seed": 0,
+   "graph_s": 75.802,
+   "embed_s": 293.408,
+   "scores": {
+    "cf2": 0.56134,
+    "cf10": 0.54314,
+    "cf100": 0.53245,
+    "cf": 0.53636,
+    "auc_rnx": 0.10552,
+    "qnx15": 0.0514,
+    "trust15": 0.8278,
+    "cont15": 0.96914,
+    "trust50": 0.8195,
+    "cont50": 0.96008,
+    "auc_gnn": -0.04083,
+    "triplet": 0.67231,
+    "spearman": 0.58645
+   }
+  }
+ ]
+}
