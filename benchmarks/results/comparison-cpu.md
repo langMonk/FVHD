@@ -1,4 +1,4 @@
-**comparison-cpu**: fvhd 0.2.0 (commit `d0f452f`), device `cpu`, Darwin arm64, torch 2.10.0, Python 3.14.5
+**comparison-cpu**: fvhd 0.3.0 (commit `35c4d77`), device `cpu`, Darwin arm64, torch 2.10.0, Python 3.14.5
 
 ### mnist (60,000 × 50)
 
