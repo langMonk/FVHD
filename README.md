@@ -83,10 +83,10 @@ On 60,000 images each of MNIST and EMNIST (the balanced split: 47 letters and di
 
 | Data | Method | `cf10` | `AUC R_NX` | `triplet` | Time, CPU | FVHD on MPS |
 |---|---|---|---|---|---|---|
-| MNIST | FVHD | 0.961 | 0.303 | **0.650** | **1.7 s** | 1.0 s |
+| MNIST | FVHD | 0.962 | 0.306 | **0.649** | **1.8 s** | 1.0 s |
 | | UMAP | 0.954 | 0.245 | 0.606 | 2.9 s | – |
 | | t-SNE | **0.963** | **0.367** | 0.621 | 41.3 s | – |
-| EMNIST | FVHD | 0.672 | 0.248 | **0.629** | **1.7 s** | 1.0 s |
+| EMNIST | FVHD | 0.685 | 0.264 | **0.634** | **1.8 s** | 1.0 s |
 | | UMAP | 0.585 | 0.205 | 0.597 | 2.9 s | – |
 | | t-SNE | **0.689** | **0.315** | 0.609 | 41.7 s | – |
 
@@ -94,7 +94,7 @@ On 60,000 images each of MNIST and EMNIST (the balanced split: 47 letters and di
 - `AUC R_NX`: how well neighbourhoods of every size are kept, from 0 (random) to 1
 - `triplet`: share of random triplets whose order of distances is kept; global structure, from 0.5 (random) to 1
 
-FVHD separates the classes nearly as well as t-SNE, far better than UMAP on EMNIST, and keeps the most global structure. t-SNE keeps local neighbourhoods best, at 24 times the time of FVHD; FVHD keeps them better than UMAP. FVHD's late phase draws each class into a tight cluster, so its clusters look smaller and further apart. On MPS, FVHD scores within 0.001 of the CPU.
+FVHD separates the classes nearly as well as t-SNE, far better than UMAP on EMNIST, and keeps the most global structure. t-SNE keeps local neighbourhoods best, at 23 times the time of FVHD; FVHD keeps them better than UMAP. FVHD's late phase draws each class into a tight cluster, so its clusters look smaller and further apart. On MPS, FVHD scores within 0.001 of the CPU.
 
 Times include the neighbour search, 0.8 s of FVHD's total. They are medians, so they leave out the first fit of each process, in which FVHD loads its compiled CPU step (2.0 s for that fit) and UMAP compiles its Numba code. On MPS, FVHD's first fit takes only 0.1 s longer. The full tables, with more metrics, are in [`benchmarks/results/comparison.md`](https://github.com/langMonk/FVHD/blob/main/benchmarks/results/comparison.md), with FVHD on the CPU in [`comparison-cpu.md`](https://github.com/langMonk/FVHD/blob/main/benchmarks/results/comparison-cpu.md).
 
@@ -104,18 +104,18 @@ Every epoch costs O(N), so FVHD scales to large data. One seed each, all three m
 
 | Data | Method | `cf10` | `AUC R_NX` | `triplet` | `spearman` | Time, CPU | FVHD on MPS |
 |---|---|---|---|---|---|---|---|
-| EMNIST ByClass, 814,255 × 50 | FVHD | 0.722 | 0.228 | **0.645** | **0.430** | **18.1 s** | 7.4 s |
+| EMNIST ByClass, 814,255 × 50 | FVHD | 0.731 | 0.236 | **0.647** | **0.432** | **18.1 s** | 7.4 s |
 | | UMAP | 0.680 | 0.180 | 0.584 | 0.224 | 84.8 s | – |
 | | t-SNE | **0.734** | **0.257** | 0.595 | 0.260 | 436 s | – |
-| HIGGS, 11,000,000 × 28 | FVHD | 0.543 | 0.106 | **0.672** | **0.586** | **369 s** | 158 s |
+| HIGGS, 11,000,000 × 28 | FVHD | 0.544 | 0.107 | **0.666** | **0.566** | **374 s** | 165 s |
 | | UMAP | 0.532 | 0.073 | 0.552 | 0.106 | 814 s | – |
 | | t-SNE | **0.562** | **0.112** | 0.562 | 0.113 | 5.1 h | – |
 
 - `spearman`: rank correlation between the distances of random pairs before and after; global structure
 
-On the CPU, FVHD is 4.7 times faster than UMAP and 24 times faster than t-SNE on EMNIST ByClass. On HIGGS it is 2.2 times faster than UMAP and 49 times faster than t-SNE, and keeps far more of the global structure. On MPS it runs 2.3–2.4 times faster still, with scores within 0.002 of the CPU. No method separates the HIGGS classes: `cf10` stays near 0.53, the share of signal events.
+On the CPU, FVHD is 4.7 times faster than UMAP and 24 times faster than t-SNE on EMNIST ByClass. On HIGGS it is 2.2 times faster than UMAP and 49 times faster than t-SNE, and keeps far more of the global structure. On MPS it runs 2.3–2.5 times faster still, with scores within 0.002 of the CPU. No method separates the HIGGS classes: `cf10` stays near 0.53, the share of signal events.
 
-FVHD's times include the neighbour search (4.8 s on EMNIST ByClass, 76 s on HIGGS). An epoch of 1,000,000 points takes 6.5 ms on the CPU and 0.9 ms on MPS; see [Performance](https://github.com/langMonk/FVHD/wiki/Performance). On HIGGS, the FVHD run peaked at about 27 GB of memory on the CPU and 29 GB on MPS, scoring included. The full tables are in [`benchmarks/results`](https://github.com/langMonk/FVHD/tree/main/benchmarks/results): `emnist-byclass.md` and `higgs.md`, with FVHD on the CPU in `emnist-byclass-cpu.md` and `higgs-cpu.md`.
+FVHD's times include the neighbour search (4.8 s on EMNIST ByClass, 76 s on HIGGS). An epoch of 1,000,000 points takes 6.5 ms on the CPU and 0.9 ms on MPS; see [Performance](https://github.com/langMonk/FVHD/wiki/Performance). On HIGGS, the FVHD run peaked at about 28 GB of memory on the CPU and on MPS, scoring included. The full tables are in [`benchmarks/results`](https://github.com/langMonk/FVHD/tree/main/benchmarks/results): `emnist-byclass.md` and `higgs.md`, with FVHD on the CPU in `emnist-byclass-cpu.md` and `higgs-cpu.md`.
 
 ## Documentation
 
