@@ -14,7 +14,7 @@ def step(late, pushes, memory):
     neighbors = torch.randint(N, (3, N), generator=generator)
     partners = torch.randint(N, (2, N), generator=generator)
     targets = 0.5 + torch.rand((2, N), dtype=torch.float64, generator=generator)
-    params = torch.tensor([0.0, 1.0, 2.0, 0.0, 1.0, memory], dtype=torch.float64)
+    params = torch.tensor([0.0, 1.0, 2.0, 0.0, 1.0, memory, 1.0, 0.5], dtype=torch.float64)
     _, velocity, _, _, pushes = force_step(
         x,
         torch.zeros_like(x),

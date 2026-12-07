@@ -31,6 +31,14 @@ def cells_for(n_points: int) -> int:
     return min(max(round(n_points**0.5), MIN_CELLS), MAX_CELLS)
 
 
+def bounds(x: Tensor) -> tuple[Tensor, Tensor]:
+    """Per axis, the range of all but the outermost points, from a sample."""
+    sample = x[:: max(1, len(x) // QUANTILE_SAMPLE)]
+    levels = torch.tensor([EXTENT_QUANTILE, 1 - EXTENT_QUANTILE], device=x.device)
+    low, high = torch.quantile(sample, levels.to(x.dtype), dim=0)
+    return low, high
+
+
 def cloud_in_cell(x: Tensor, frame: Tensor, size: int) -> tuple[Tensor, Tensor]:
     """Flat indices of the 4 grid nodes around each point, and their bilinear weights."""
     u = ((x - frame[:2]) * frame[2]).clamp(0, size - 1.001)
@@ -80,9 +88,7 @@ class DensityField:
         return self.field, frame
 
     def _frame(self, x: Tensor) -> Tensor:
-        sample = x[:: max(1, len(x) // QUANTILE_SAMPLE)]
-        levels = torch.tensor([EXTENT_QUANTILE, 1 - EXTENT_QUANTILE], device=x.device)
-        low, high = torch.quantile(sample, levels.to(x.dtype), dim=0)
+        low, high = bounds(x)
         per_unit = self.cells / (high - low).max().clamp(min=1e-12)
         return torch.cat([low - MARGIN / per_unit, per_unit[None]])
 

@@ -76,6 +76,7 @@ class FVHD(BaseEstimator):
     _a = 0.9
     _b = 0.3
     _push_memory = 0.9
+    _one_way = 0.25
     _spread_every = 4
     _pool_size = 32
 
@@ -132,9 +133,12 @@ class FVHD(BaseEstimator):
             autoadapt (Optional[bool]): Deprecated, use schedule.
             velocity_limit (bool): Enable velocity limiting.
             verbose (bool): Print progress messages.
-            mutual_neighbors_epochs (Optional[int]): Length of the late phase.
-                Ignored with an optimizer.
-            mutual_helper_factor (int): Helper graph size, in multiples of nn.
+            mutual_neighbors_epochs (Optional[int]): Length of the late phase, in which
+                an edge pulls both its points only if the neighbor returns it; otherwise it
+                pulls its own point, at a quarter of the weight. The pull is constant up to
+                8% of the layout's extent and falls off beyond. Ignored with an optimizer.
+            mutual_helper_factor (int): Neighbors searched to tell whether an edge is
+                returned, in multiples of nn.
             shared_neighbors (Optional[int]): Weight each neighbor edge by the Jaccard
                 overlap of both points' nearest neighbors, this many each plus the point
                 itself; None turns it off.
@@ -312,7 +316,7 @@ class FVHD(BaseEstimator):
             self._partner_sampler(config, X, rn_idx, n_points, backend, generator),
             config.resolved_c,
             config.kernel,
-            Motion(self._a, self._b, max_speed, self._vel_dump, self._push_memory),
+            Motion(self._a, self._b, max_speed, self._vel_dump, self._push_memory, self._one_way),
             self._step_sizes(config.schedule),
             self.eta,
             late_start,
@@ -359,6 +363,10 @@ class FVHD(BaseEstimator):
         nn_weights: np.ndarray | None,
         backend: AnyBackend,
     ) -> DeviceGraph:
+        """In the late phase a mutual edge pulls both its ends, and an edge the neighbour
+        does not return pulls only its own point, so that no point is cut off from its
+        neighbours."""
+
         def columns(array: np.ndarray, dtype: torch.dtype) -> Tensor:
             rows = np.ascontiguousarray(array[:, : self.nn].T)
             return torch.as_tensor(rows).to(backend.device, dtype)
@@ -368,11 +376,14 @@ class FVHD(BaseEstimator):
             ranks = torch.from_numpy(rank_weights(self.nn, self.rank_decay)[:, None])
             ranks = ranks.to(backend.device)
             weights = ranks if weights is None else weights * ranks / (weights * ranks).mean()
-        return DeviceGraph(
-            columns(nn_idx, backend.index_dtype),
-            None if late_idx is None else columns(late_idx, backend.index_dtype),
-            weights,
-        )
+        graph = DeviceGraph(columns(nn_idx, backend.index_dtype), weights=weights)
+        if late_idx is not None:
+            late_idx = late_idx[:, : self.nn]
+            nn_idx = nn_idx[:, : late_idx.shape[1]]
+            mutual = late_idx != np.arange(len(late_idx))[:, None]
+            graph.late_neighbors = columns(np.where(mutual, late_idx, nn_idx), backend.index_dtype)
+            graph.reactions = columns(mutual, torch.bool)
+        return graph
 
     def _partner_sampler(
         self,
@@ -469,7 +480,7 @@ class FVHD(BaseEstimator):
         for epoch in range(self.epochs):
             optimizer.zero_grad()
             near, far = pair_distances(x, neighbors), pair_distances(x, partners)
-            total = stress(near, far, engine.c, False, weights, engine.kernel, targets)
+            total = stress(near, far, engine.c, None, weights, engine.kernel, targets)
             (total / (2 * self.nn)).backward()
             optimizer.step()
             if epoch % LOG_EVERY == 0 or epoch == self.epochs - 1:

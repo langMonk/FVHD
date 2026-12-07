@@ -10,13 +10,17 @@ def stress(
     nn_dist: Tensor,
     rn_dist: Tensor,
     c: float,
-    constant_pull: bool = False,
+    tail: Tensor | float | None = None,
     nn_weights: Tensor | None = None,
     kernel: Kernel = "stress",
     rn_targets: Tensor | float | None = 1.0,
 ) -> Tensor:
-    if constant_pull:
-        pull = 2 * nn_dist
+    """With `tail`, the late phase's pull: linear in the distance up to `tail`, then
+    logarithmic."""
+    if tail is not None:
+        tail = torch.as_tensor(tail, dtype=nn_dist.dtype, device=nn_dist.device)
+        beyond = tail * (1 + torch.log(nn_dist.clamp(min=tail) / tail))
+        pull = 2 * torch.where(nn_dist <= tail, nn_dist, beyond)
     elif kernel == "cauchy":
         pull = 2 * torch.log1p(nn_dist.square() / 2)
     else:

@@ -11,7 +11,7 @@ from torch import Tensor
 
 from . import metal, native
 from .sampling import PartnerSampler, ShiftSampler, shifted_partners
-from .spread import DensityField, field_force
+from .spread import DensityField, bounds, field_force
 from .stress import Kernel, stress
 
 EPS = 1e-8
@@ -26,6 +26,7 @@ COMPILE_AFTER_LOADED = 1e8
 MAX_UNROLLED_SUM = 64
 NATIVE_AFTER = 1e7
 MPS_AFTER = 8e8
+TAIL = 0.08
 
 
 @dataclass(frozen=True)
@@ -35,6 +36,7 @@ class Motion:
     max_speed: float | None = 1.0
     damping: float = 0.95
     push_memory: float = 0.9
+    one_way: float = 0.25
 
 
 @dataclass
@@ -42,6 +44,7 @@ class DeviceGraph:
     neighbors: Tensor
     late_neighbors: Tensor | None = None
     weights: Tensor | None = None
+    reactions: Tensor | None = None
 
 
 def pair_differences(x: Tensor, index: Tensor) -> Tensor:
@@ -52,14 +55,22 @@ def pair_distances(x: Tensor, index: Tensor) -> Tensor:
     return torch.linalg.vector_norm(pair_differences(x, index) + EPS, dim=-1)
 
 
-def pull(near: Tensor, weights: Tensor | None, kernel: Kernel, late: bool) -> Tensor:
+def pull(near: Tensor, weights: Tensor | None, kernel: Kernel, late: bool, tail: Tensor) -> Tensor:
     if late:
-        strength = 1 / near
+        strength = (tail / near).clamp(max=1) / near
     elif kernel == "cauchy":
         strength = 2 / (2 + near.square())
     else:
         strength = torch.ones_like(near)
     return strength if weights is None else weights * strength
+
+
+def edge_weights(weights: Tensor | None, reactions: Tensor | None, one_way: Tensor):
+    """An edge whose neighbour does not return it pulls with `one_way` times its weight."""
+    if reactions is None:
+        return weights
+    single = torch.where(reactions, 1.0, one_way)
+    return single if weights is None else weights * single
 
 
 def push(far: Tensor, targets: Tensor | None, c: Tensor, kernel: Kernel) -> Tensor:
@@ -123,15 +134,20 @@ def force_step(
     pushes: Tensor | None = None,
     field: Tensor | None = None,
     frame: Tensor | None = None,
+    reactions: Tensor | None = None,
 ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor | None]:
     """One epoch. With `shifted`, pool, pool_targets and rows are a ShiftSampler's inputs.
-    In the late phase the random pairs push with their running average, kept in `pushes`.
-    A density `field` on the grid `frame` pushes points out of crowded places."""
-    momentum, gain, c, max_speed, damping, memory = params.unbind()
+    In the late phase the random pairs push with their running average, kept in `pushes`,
+    and the pull is constant up to the distance `tail`, then falls as 1/distance.
+    A density `field` on the grid `frame` pushes points out of crowded places. An edge
+    pulls its neighbour back only where `reactions` is set."""
+    momentum, gain, c, max_speed, damping, memory, tail, one_way = params.unbind()
     partners, targets = chosen_partners(pool, pool_targets, rows, shifted)
-    near = pair_forces(x, neighbors, lambda d: pull(d, weights, kernel, late))
+    weights = edge_weights(weights, reactions, one_way)
+    near = pair_forces(x, neighbors, lambda d: pull(d, weights, kernel, late, tail))
     far = pair_forces(x, partners, lambda d: push(d, targets, c, kernel))
-    reaction = add_reactions(torch.zeros_like(x), near, neighbors, per_column)
+    reacting = near if reactions is None else near * reactions[..., None]
+    reaction = add_reactions(torch.zeros_like(x), reacting, neighbors, per_column)
     if late and pushes is not None:
         pushed = far.sum(0) - add_reactions(torch.zeros_like(x), far, partners, per_column)
         pushes = memory * pushes + (1 - memory) * pushed
@@ -238,7 +254,7 @@ class NativeBackend:
         wanted = native.all_threads() if n_jobs == -1 else effective_n_jobs(n_jobs)
         self.threads = min(wanted, native.thread_limit())
         self._fallback: Backend | None = None
-        self._graphs: dict[tuple[int, int], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+        self._graphs: dict[tuple, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
         self._inverses: dict[int, tuple[np.ndarray, np.ndarray]] = {}
         self._buffers: tuple[np.ndarray, ...] = ()
 
@@ -263,6 +279,7 @@ class NativeBackend:
         pushes: Tensor | None = None,
         field: Tensor | None = None,
         frame: Tensor | None = None,
+        reactions: Tensor | None = None,
         may_compile: bool = False,
     ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor | None]:
         if self._fallback is not None:
@@ -285,6 +302,7 @@ class NativeBackend:
                 pushes=pushes,
                 field=field,
                 frame=frame,
+                reactions=reactions,
             )
         try:
             return self._step(
@@ -305,6 +323,7 @@ class NativeBackend:
                 pushes,
                 field,
                 frame,
+                reactions,
             )
         except Exception as error:
             warnings.warn(f"The Numba kernel failed, running without it: {error}", stacklevel=3)
@@ -328,6 +347,7 @@ class NativeBackend:
                 pushes=pushes,
                 field=field,
                 frame=frame,
+                reactions=reactions,
             )
 
     def _step(
@@ -349,13 +369,14 @@ class NativeBackend:
         pushes,
         field,
         frame,
+        reactions,
     ):
         import numba
 
         numba.set_num_threads(self.threads)
         positions = x.numpy()
         out, speed, squared = self._work(positions)
-        starts, others, edge_weights = self._graph(neighbors, weights)
+        starts, others, pulls = self._graph(neighbors, weights, reactions, float(params[7]))
         if shifted:
             order, position = pool.numpy(), pool_targets.numpy()
             partners, targets = np.zeros((1, 1), np.int64), np.zeros((1, 1), np.float32)
@@ -364,7 +385,7 @@ class NativeBackend:
             order = position = np.zeros(1, np.int64)
             partners, targets = pool.numpy(), pool_targets.numpy()
             inverse = self._inverse(pool)
-        momentum, gain, c, max_speed, damping, memory = params.tolist()
+        momentum, gain, c, max_speed, damping, memory, tail, _ = params.tolist()
         average = late and pushes is not None
         native.epoch(
             positions,
@@ -372,7 +393,7 @@ class NativeBackend:
             velocity.numpy(),
             starts,
             others,
-            edge_weights,
+            pulls,
             kernel == "cauchy",
             late,
             shifted,
@@ -387,6 +408,7 @@ class NativeBackend:
             memory,
             *(NO_FIELD if field is None else (field.numpy(), frame.numpy(), True)),
             c,
+            tail,
             momentum,
             gain,
             max_speed,
@@ -413,11 +435,16 @@ class NativeBackend:
         out = second if positions.ctypes.data == first.ctypes.data else first
         return out, speed, squared
 
-    def _graph(self, neighbors: Tensor, weights: Tensor | None):
-        key = (neighbors.data_ptr(), 0 if weights is None else weights.data_ptr())
+    def _graph(
+        self, neighbors: Tensor, weights: Tensor | None, reactions: Tensor | None, one_way: float
+    ):
+        key = (
+            *(0 if t is None else t.data_ptr() for t in (neighbors, weights, reactions)),
+            one_way,
+        )
         if key not in self._graphs:
-            edge_weights = None if weights is None else weights.numpy()
-            self._graphs[key] = native.pull_graph(neighbors.numpy(), edge_weights)
+            arrays = (None if t is None else t.numpy() for t in (weights, reactions))
+            self._graphs[key] = native.pull_graph(neighbors.numpy(), *arrays, one_way)
         return self._graphs[key]
 
     def _inverse(self, pool: Tensor) -> tuple[np.ndarray, np.ndarray]:
@@ -439,12 +466,12 @@ class MetalBackend:
     def __init__(self, device: str = "mps") -> None:
         self.device = torch.device(device)
         self._fallback: Backend | None = None
-        self._graphs: dict[tuple[int, int], tuple[Tensor, ...]] = {}
+        self._graphs: dict[tuple[int, ...], tuple[Tensor, ...]] = {}
         self._pools: dict[int, tuple[Tensor, Tensor]] = {}
         self._buffers: tuple[Tensor, ...] = ()
         self._unused = {
             dtype: torch.zeros(1, dtype=dtype, device=self.device)
-            for dtype in (torch.int32, torch.int64, torch.float32)
+            for dtype in (torch.int32, torch.int64, torch.float32, torch.uint8)
         }
 
     def step(
@@ -468,6 +495,7 @@ class MetalBackend:
         pushes: Tensor | None = None,
         field: Tensor | None = None,
         frame: Tensor | None = None,
+        reactions: Tensor | None = None,
         may_compile: bool = False,
     ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor | None]:
         arguments = (x, velocity, eta, speeds, neighbors, pool, pool_targets, rows, weights, params)
@@ -480,6 +508,7 @@ class MetalBackend:
             "pushes": pushes,
             "field": field,
             "frame": frame,
+            "reactions": reactions,
         }
         if self._fallback is None:
             try:
@@ -510,6 +539,7 @@ class MetalBackend:
         pushes,
         field,
         frame,
+        reactions,
     ):
         n_points, dims = x.shape
         x, velocity, pool, pool_targets = (
@@ -517,8 +547,8 @@ class MetalBackend:
         )
         pushes = None if pushes is None else pushes.contiguous()
         out, speed, squared = self._work(x)
-        neighbors, edge_weights, reverse_starts, reverse_points, reverse_weights = self._graph(
-            neighbors, weights
+        neighbors, edge_weights, returned, reverse_starts, reverse_points, reverse_weights = (
+            self._graph(neighbors, weights, reactions)
         )
         unused_int, unused_float = self._unused[torch.int32], self._unused[torch.float32]
         if shifted:
@@ -543,6 +573,7 @@ class MetalBackend:
                 (metal.ETA_ON_DEVICE, on_device),
                 (metal.COLUMN_WEIGHTS, weights is not None and weights.shape[-1] == 1),
                 (metal.EDGE_WEIGHTS, weights is not None and weights.shape[-1] != 1),
+                (metal.ONE_WAY, reactions is not None),
             )
             if wanted
         )
@@ -554,6 +585,7 @@ class MetalBackend:
             pushes if average else unused_float,
             neighbors,
             edge_weights,
+            returned,
             reverse_starts,
             reverse_points,
             reverse_weights,
@@ -592,15 +624,18 @@ class MetalBackend:
         out = second if x.data_ptr() == first.data_ptr() else first
         return out, speed, squared
 
-    def _graph(self, neighbors: Tensor, weights: Tensor | None) -> tuple[Tensor, ...]:
-        key = (neighbors.data_ptr(), 0 if weights is None else weights.data_ptr())
+    def _graph(
+        self, neighbors: Tensor, weights: Tensor | None, reactions: Tensor | None
+    ) -> tuple[Tensor, ...]:
+        key = tuple(0 if t is None else t.data_ptr() for t in (neighbors, weights, reactions))
         if key not in self._graphs:
             index = neighbors.to(torch.int32).contiguous()
             if weights is not None:
                 weights = weights.to(torch.float32).contiguous()
-            reverse = metal.reverse_edges(index, weights)
+            reverse = metal.reverse_edges(index, weights, reactions)
             unused = self._unused[torch.float32]
-            self._graphs[key] = (index, unused if weights is None else weights, *reverse)
+            returned = self._unused[torch.uint8] if reactions is None else reactions.to(torch.uint8)
+            self._graphs[key] = (index, unused if weights is None else weights, returned, *reverse)
         return self._graphs[key]
 
     def _pool(self, pool: Tensor) -> tuple[Tensor, Tensor]:
@@ -663,19 +698,21 @@ class Engine:
         self.kernel = kernel
         self.limit = motion.max_speed is not None
         self.step_sizes = step_sizes
-        self.late_start = late_start
+        self.late_start = None if late_start is None else max(late_start, 0)
         self.eta = torch.tensor(eta, device=positions.device)
         self.speeds = torch.zeros(SPEED_HISTORY, device=positions.device)
         values = [motion.momentum, motion.gain, c, motion.max_speed or 0.0, motion.damping]
-        self.params = torch.tensor([*values, motion.push_memory], device=positions.device)
-        self.first_late_params = torch.tensor([*values, 0.0], device=positions.device)
+        late = [motion.push_memory, 0.0, motion.one_way]
+        self.params = torch.tensor([*values, *late], device=positions.device)
+        self.first_late_params = torch.tensor([*values, 0.0, *late[1:]], device=positions.device)
+        self.tail_set = False
 
     def in_late_phase(self, epoch: int) -> bool:
         return self.late_start is not None and epoch >= self.late_start
 
     def step(self, epoch: int) -> None:
         late = self.in_late_phase(epoch)
-        neighbors = self._neighbors(late)
+        neighbors, weights, reactions = self._edges(late)
         self.sampler.draw(epoch)
         eta = self.eta if self.step_sizes is None else torch.tensor(self.step_sizes(epoch))
         pool, pool_targets, rows = self.sampler.step_inputs()
@@ -692,7 +729,7 @@ class Engine:
             pool,
             pool_targets,
             rows,
-            self.graph.weights,
+            weights,
             params,
             kernel=self.kernel,
             late=late,
@@ -702,6 +739,7 @@ class Engine:
             pushes=self.pushes,
             field=field,
             frame=frame,
+            reactions=reactions,
             may_compile=epoch in (0, self.late_start),
         )
         if self.step_sizes is None:
@@ -709,14 +747,20 @@ class Engine:
 
     def stress(self, epoch: int) -> Tensor:
         late = self.in_late_phase(epoch)
+        neighbors, weights, reactions = self._edges(late)
+        weights = edge_weights(weights, reactions, self.params[7])
         partners, targets = self.sampler.current()
-        near = pair_distances(self.x, self._neighbors(late))
+        near = pair_distances(self.x, neighbors)
         far = pair_distances(self.x, partners)
-        return stress(near, far, self.c, late, self.graph.weights, self.kernel, targets) / len(
-            self.x
-        )
+        tail = self.params[6] if late else None
+        return stress(near, far, self.c, tail, weights, self.kernel, targets) / len(self.x)
 
-    def _neighbors(self, late: bool) -> Tensor:
-        if late and self.graph.late_neighbors is not None:
-            return self.graph.late_neighbors
-        return self.graph.neighbors
+    def _edges(self, late: bool) -> tuple[Tensor, Tensor | None, Tensor | None]:
+        if late and not self.tail_set:
+            low, high = bounds(self.x)
+            self.params[6] = self.first_late_params[6] = TAIL * (high - low).max()
+            self.tail_set = True
+        graph = self.graph
+        if late and graph.late_neighbors is not None:
+            return graph.late_neighbors, graph.weights, graph.reactions
+        return graph.neighbors, graph.weights, None

@@ -26,6 +26,7 @@ def run(device, dims, kernel, late, weighted, shifted, limit, autoadapt, spread=
     neighbors[:, 20:40] = 7
     shape = (8, 1) if weighted == "column" else (8, N_POINTS)
     weights = torch.rand(shape, generator=generator) + 0.5 if weighted else None
+    reactions = torch.rand((8, N_POINTS), generator=generator) < 0.7 if late else None
     if shifted:
         cpu = torch.device("cpu")
         sampler = ShiftSampler.random(N_POINTS, 2, 1, cpu, torch.int64, generator, generator)
@@ -33,7 +34,7 @@ def run(device, dims, kernel, late, weighted, shifted, limit, autoadapt, spread=
         pool = random_partners(N_POINTS, 32, generator=generator)
         targets = torch.rand(32, N_POINTS, generator=generator) + 0.5
         sampler = PartnerSampler(pool, targets, 2, 1, generator)
-    params = torch.tensor([0.9, 0.3, 2.0, 1.0 if limit else 0.0, 0.95, 0.8])
+    params = torch.tensor([0.9, 0.3, 2.0, 1.0 if limit else 0.0, 0.95, 0.8, 0.7, 0.4])
     eta, speeds = torch.tensor(0.2), torch.zeros(10)
     pushes = torch.randn(N_POINTS, dims, generator=generator)
     field, frame = DensityField(0.5, N_POINTS, 1).update(x, 0) if spread else (None, None)
@@ -55,6 +56,7 @@ def run(device, dims, kernel, late, weighted, shifted, limit, autoadapt, spread=
     weights, params = None if weights is None else weights.to(move), params.to(move)
     field = None if field is None else field.to(move)
     frame = None if frame is None else frame.to(move)
+    reactions = None if reactions is None else reactions.to(move)
     for _ in range(3):
         x, velocity, eta, speeds, pushes = backend.step(
             x,
@@ -75,6 +77,7 @@ def run(device, dims, kernel, late, weighted, shifted, limit, autoadapt, spread=
             pushes=pushes,
             field=field,
             frame=frame,
+            reactions=reactions,
         )
     assert pushes is not None
     return [value.cpu() for value in (x, velocity, eta, pushes)]

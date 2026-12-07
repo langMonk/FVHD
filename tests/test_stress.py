@@ -10,6 +10,7 @@ N = 40
 NN = 5
 RN = 2
 C = 0.3
+TAIL = 1.0
 
 
 def pairs(count, seed):
@@ -24,7 +25,7 @@ def half_gradient_and_net_force(kernel, graded, weighted, late, per_column):
     if not graded:
         targets = torch.ones_like(targets)
     weights = torch.rand((NN, N), dtype=torch.float64, generator=generator) if weighted else None
-    params = torch.tensor([0.0, 1.0, C, 0.0, 1.0, 0.0], dtype=torch.float64)
+    params = torch.tensor([0.0, 1.0, C, 0.0, 1.0, 0.0, TAIL, 0.5], dtype=torch.float64)
 
     _, velocity, *_ = force_step(
         x,
@@ -46,7 +47,7 @@ def half_gradient_and_net_force(kernel, graded, weighted, late, per_column):
 
     x.requires_grad_()
     near, far = pair_distances(x, neighbors), pair_distances(x, partners)
-    stress(near, far, C, late, weights, kernel, targets).backward()
+    stress(near, far, C, TAIL if late else None, weights, kernel, targets).backward()
     assert x.grad is not None
     return x.grad / 2, -velocity
 
@@ -87,11 +88,21 @@ def test_reported_stress_sums_over_edges():
     assert stress(nn_dist, rn_dist, 0.5).item() == pytest.approx(N * NN * 4 + 0.5 * N * RN * 4)
 
 
-def test_constant_pull_counts_distance_linearly():
+def test_the_late_pull_counts_distance_linearly_then_logarithmically():
     nn_dist = torch.full((N, NN, 1), 2.0)
     rn_dist = torch.full((N, RN, 1), 1.0)
 
-    assert stress(nn_dist, rn_dist, 0.5, constant_pull=True).item() == pytest.approx(2 * N * NN * 2)
+    assert stress(nn_dist, rn_dist, 0.5, tail=3.0).item() == pytest.approx(2 * N * NN * 2)
+    beyond = 2 * N * NN * 0.5 * (1 + np.log(4))
+    assert stress(nn_dist, rn_dist, 0.5, tail=0.5).item() == pytest.approx(beyond)
+
+
+def test_the_late_pull_weakens_beyond_the_tail():
+    near = torch.tensor([[0.5], [1.0], [2.0], [8.0]], dtype=torch.float64).requires_grad_()
+    stress(near, torch.ones((1, 1), dtype=torch.float64), 0.0, tail=1.0).backward()
+
+    assert near.grad is not None
+    np.testing.assert_allclose(near.grad.squeeze(), [2.0, 2.0, 1.0, 0.25])
 
 
 @pytest.mark.parametrize("optimizer", [torch.optim.SGD, torch.optim.Adam])
