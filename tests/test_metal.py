@@ -7,7 +7,7 @@ import torch
 from fvhd import FVHD, metal
 from fvhd.engine import Backend, MetalBackend, make_backend
 from fvhd.sampling import PartnerSampler, ShiftSampler, random_partners
-from fvhd.spread import DensityField, splat
+from fvhd.spread import DensityField, cloud_in_cell, splat
 
 pytestmark = pytest.mark.skipif(not metal.available(), reason="needs MPS")
 N_POINTS = 500
@@ -115,6 +115,7 @@ def test_the_kernel_spreads_like_torch(shifted):
 
 def test_the_reverse_lists_match_a_stable_sort():
     ends = torch.randint(0, 1000, (8, 1000), generator=torch.Generator().manual_seed(0))
+    ends[:, :300] = 5
     starts, slots = metal.inverse(ends.to("mps"), 1000)
 
     order = torch.sort(ends.reshape(-1), stable=True).indices
@@ -123,13 +124,17 @@ def test_the_reverse_lists_match_a_stable_sort():
     np.testing.assert_array_equal(starts.cpu()[1:], counts.cumsum(0))
 
 
-def test_the_density_matches_a_scatter():
+def test_the_density_matches_an_exact_scatter():
     x = torch.randn((3000, 2), generator=torch.Generator().manual_seed(0))
     x[:500] = 0.3
+    x[500:1000] = 40.0
     frame = torch.tensor([-3.0, -3.0, 5.0])
     found = splat(x.to("mps"), frame.to("mps"), 40, kernel=True).cpu()
 
-    torch.testing.assert_close(found, splat(x, frame, 40))
+    index, weights = cloud_in_cell(x, frame, 40)
+    exact = torch.zeros(40 * 40, dtype=torch.float64)
+    exact.index_add_(0, index.reshape(-1), weights.reshape(-1).double())
+    torch.testing.assert_close(found, exact.float())
     assert found.sum() == pytest.approx(len(x))
 
 

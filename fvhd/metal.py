@@ -17,6 +17,7 @@ SOURCE = """
 using namespace metal;
 
 constant float EPS = 1e-8f;
+constant float UNITS = 16777216.0f;
 constant int LATE = 1, CAUCHY = 2, SHIFTED = 4, AVERAGE = 8, SPREAD = 16, LIMIT = 32,
              ETA_ON_DEVICE = 64, COLUMN_WEIGHTS = 128, EDGE_WEIGHTS = 256;
 
@@ -46,14 +47,17 @@ inline float2 on_grid(float2 p, device const float* frame, int size) {
     return clamp((p - float2(frame[0], frame[1])) * frame[2], 0.0f, top);
 }
 
+inline float4 bilinear(float2 u) {
+    float2 t = u - floor(u);
+    return float4((1.0f - t.x) * (1.0f - t.y), t.x * (1.0f - t.y), (1.0f - t.x) * t.y, t.x * t.y);
+}
+
 inline float2 field_force(
     device const float* field, device const float* frame, int size, float2 p)
 {
     float2 u = on_grid(p, frame, size);
-    int bx = int(u.x), by = int(u.y);
-    float tx = u.x - bx, ty = u.y - by;
-    float4 w = float4((1.0f - tx) * (1.0f - ty), tx * (1.0f - ty), (1.0f - tx) * ty, tx * ty);
-    uint at = bx * size + by, plane = size * size;
+    float4 w = bilinear(u);
+    uint at = uint(u.x) * size + uint(u.y), plane = size * size;
     float4 a = float4(field[at], field[at + size], field[at + 1], field[at + size + 1]);
     at += plane;
     float4 b = float4(field[at], field[at + size], field[at + 1], field[at + size + 1]);
@@ -154,63 +158,30 @@ kernel void NAME(                                                               
 EPOCH(epoch2, float2, float2)
 EPOCH(epoch3, float3, packed_float3)
 
-kernel void cells(
-    device const float2* x, device const float* frame, device int* cell,
+kernel void splat_points(
+    device const float2* x, device const float* frame, device atomic_uint* words,
     constant int& size, constant int& n, uint i [[thread_position_in_grid]])
 {
     if ((int)i >= n) return;
     float2 u = on_grid(x[i], frame, size);
-    cell[i] = int(u.x) * size + int(u.y);
-}
-
-kernel void splat_nodes(
-    device const float2* x, device const float* frame, device const int* starts,
-    device const int* points, device float* density, constant int& size,
-    uint node [[thread_position_in_grid]])
-{
-    int a = node / size, b = node % size;
-    if (a >= size) return;
-    float total = 0.0f;
-    for (int db = 0; db < 2; ++db) {
-        for (int da = 0; da < 2; ++da) {
-            if (a < da || b < db) continue;
-            int cell = (a - da) * size + b - db;
-            for (int s = starts[cell]; s < starts[cell + 1]; ++s) {
-                float2 u = on_grid(x[points[s]], frame, size);
-                float tx = u.x - floor(u.x), ty = u.y - floor(u.y);
-                total += (da ? tx : 1.0f - tx) * (db ? ty : 1.0f - ty);
-            }
+    float4 w = bilinear(u);
+    uint at = uint(u.x) * size + uint(u.y), plane = size * size;
+    uint4 nodes = uint4(at, at + size, at + 1, at + size + 1);
+    for (int c = 0; c < 4; ++c) {
+        uint add = uint(w[c] * UNITS + 0.5f);
+        uint low = atomic_fetch_add_explicit(&words[nodes[c]], add, memory_order_relaxed);
+        if (low > 0xffffffffu - add) {
+            atomic_fetch_add_explicit(&words[plane + nodes[c]], 1u, memory_order_relaxed);
         }
     }
-    density[node] = total;
 }
 
-kernel void count_ends(
-    device const int* ends, device atomic_int* counts, constant int& m,
-    uint e [[thread_position_in_grid]])
+kernel void density(
+    device const uint* words, device float* out, constant int& m,
+    uint i [[thread_position_in_grid]])
 {
-    if ((int)e < m) atomic_fetch_add_explicit(&counts[ends[e]], 1, memory_order_relaxed);
-}
-
-kernel void place_ends(
-    device const int* ends, device const int* starts, device atomic_int* filled,
-    device int* slots, constant int& m, uint e [[thread_position_in_grid]])
-{
-    if ((int)e >= m) return;
-    int end = ends[e];
-    slots[starts[end] + atomic_fetch_add_explicit(&filled[end], 1, memory_order_relaxed)] = e;
-}
-
-kernel void sort_slots(
-    device const int* starts, device int* slots, constant int& n,
-    uint j [[thread_position_in_grid]])
-{
-    if ((int)j >= n) return;
-    for (int a = starts[j] + 1; a < starts[j + 1]; ++a) {
-        int value = slots[a], b = a - 1;
-        for (; b >= starts[j] && slots[b] > value; --b) slots[b + 1] = slots[b];
-        slots[b + 1] = value;
-    }
+    if ((int)i >= m) return;
+    out[i] = float(words[m + i]) * (4294967296.0f / UNITS) + float(words[i]) / UNITS;
 }
 """
 
@@ -225,18 +196,11 @@ def library():
 
 
 def inverse(ends: Tensor, n_points: int) -> tuple[Tensor, Tensor]:
-    """CSR of the positions in `ends` that hold each point, in increasing order, as a
-    stable sort would give them; counted and placed in O(len(ends)) on the device."""
-    ends = ends.reshape(-1).to(torch.int32).contiguous()
-    kernels, m = library(), len(ends)
-    counts = torch.zeros(n_points, dtype=torch.int32, device=ends.device)
-    kernels.count_ends(ends, counts, m, threads=m)
+    """CSR of the positions in `ends` that hold each point, in increasing order."""
+    ends = ends.reshape(-1)
     starts = torch.zeros(n_points + 1, dtype=torch.int32, device=ends.device)
-    starts[1:] = counts.cumsum(0, dtype=torch.int32)
-    slots = torch.empty(m, dtype=torch.int32, device=ends.device)
-    kernels.place_ends(ends, starts, counts.zero_(), slots, m, threads=m)
-    kernels.sort_slots(starts, slots, n_points, threads=n_points)
-    return starts, slots
+    starts[1:] = torch.bincount(ends, minlength=n_points).cumsum(0)
+    return starts, torch.argsort(ends, stable=True).to(torch.int32)
 
 
 def reverse_edges(neighbors: Tensor, weights: Tensor | None) -> tuple[Tensor, Tensor, Tensor]:
@@ -250,14 +214,14 @@ def reverse_edges(neighbors: Tensor, weights: Tensor | None) -> tuple[Tensor, Te
 
 
 def splat(x: Tensor, frame: Tensor, size: int) -> Tensor:
-    """Cloud-in-cell counts on a size x size grid. The points are binned by cell and each
-    grid node adds up its own, so the counts repeat exactly, unlike a scatter."""
-    kernels, n_points = library(), len(x)
-    cells = torch.empty(n_points, dtype=torch.int32, device=x.device)
-    kernels.cells(x, frame, cells, size, n_points, threads=n_points)
-    starts, points = inverse(cells, size * size)
-    density = torch.empty(size * size, device=x.device)
-    kernels.splat_nodes(x, frame, starts, points, density, size, threads=size * size)
+    """Cloud-in-cell counts on a size x size grid, added up in 2^-24 units as 64-bit
+    integers: integer sums do not depend on the order, so they repeat exactly, unlike a
+    float scatter."""
+    nodes = size * size
+    words = torch.zeros(2 * nodes, dtype=torch.int32, device=x.device)
+    library().splat_points(x.contiguous(), frame, words, size, len(x), threads=len(x))
+    density = torch.empty(nodes, device=x.device)
+    library().density(words, density, nodes, threads=nodes)
     return density
 
 

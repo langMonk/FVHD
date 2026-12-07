@@ -126,8 +126,9 @@ class FVHD(BaseEstimator):
             optimizer_kwargs (Dict[str, Any]): Arguments for the optimizer.
             epochs (int): Number of optimization epochs.
             eta (float): Initial learning rate.
-            device (str): 'cpu', 'cuda', 'mps', or 'auto' for CUDA if present, else MPS for
-                large fits, else the CPU. The fitted `device_` holds the choice.
+            device (str): 'cpu', 'cuda', 'mps', or 'auto' for CUDA if present, else MPS if
+                it runs the Metal kernel or the fit is large, else the CPU. The fitted
+                `device_` holds the choice.
             autoadapt (Optional[bool]): Deprecated, use schedule.
             velocity_limit (bool): Enable velocity limiting.
             verbose (bool): Print progress messages.
@@ -298,7 +299,7 @@ class FVHD(BaseEstimator):
         n_points = len(nn_idx)
         compile = False if self.optimizer is not None else self.compile
         point_epochs = n_points * self.epochs
-        self.device_ = pick_device(self.device, point_epochs)
+        self.device_ = pick_device(self.device, point_epochs, compile, self.n_components)
         backend = make_backend(self.device_, compile, point_epochs, self.n_jobs, self.n_components)
         positions = initial_positions(X, init, self.n_components, self.device_, generator, n_points)
         late_start = self._late_start()

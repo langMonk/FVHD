@@ -155,13 +155,21 @@ def force_step(
     return x, velocity, eta, speeds, pushes
 
 
-def pick_device(device: str, point_epochs: float) -> str:
-    """'auto' takes CUDA if present, else MPS once it repays the time it takes to compile,
-    else the CPU."""
+def runs_metal(compile: bool | None, dims: int) -> bool:
+    return compile is not False and dims in metal.DIMENSIONS and metal.available()
+
+
+def pick_device(
+    device: str, point_epochs: float, compile: bool | None = None, dims: int = 2
+) -> str:
+    """'auto' takes CUDA if present, else MPS if it runs the Metal kernel, which beats the
+    CPU at any size, or once torch.compile repays its time; else the CPU."""
     if device != "auto":
         return device
     if torch.cuda.is_available():
         return "cuda"
+    if runs_metal(compile, dims):
+        return "mps"
     mps_after = MPS_AFTER if native.numba_installed() else NATIVE_AFTER
     if torch.backends.mps.is_available() and point_epochs >= mps_after:
         return "mps"
@@ -615,7 +623,7 @@ def make_backend(
     dims: int = 2,
 ) -> AnyBackend:
     kind = torch.device(device).type
-    if kind == "mps" and compile is not False and dims in metal.DIMENSIONS and metal.available():
+    if kind == "mps" and runs_metal(compile, dims):
         return MetalBackend(device)
     if kind != "cpu":
         return Backend(device, compile, point_epochs)
