@@ -1,5 +1,10 @@
+from typing import Any
+
+import numpy as np
 import torch
 import torch.nn.functional as F
+from numpy.typing import NDArray
+from scipy.sparse import issparse
 from torch import Tensor
 
 MINKOWSKI_ORDERS = {
@@ -14,6 +19,7 @@ MINKOWSKI_ORDERS = {
 }
 TARGET_METRICS = (*MINKOWSKI_ORDERS, "cosine", "precomputed")
 ROWS_PER_CHUNK = 65_536
+COSINE_EPS = 1e-8
 
 
 def random_partners(
@@ -34,7 +40,9 @@ def device_generator(source: torch.Generator | None, device: str) -> torch.Gener
     return torch.Generator(device=device).manual_seed(int(seed))
 
 
-def original_distances(X: Tensor, partners: Tensor, metric: str) -> Tensor:
+def original_distances(X: Tensor | Any, partners: Tensor, metric: str) -> Tensor:
+    if issparse(X):
+        return torch.from_numpy(_sparse_distances(X, partners.numpy(), metric))
     rows = [
         torch.stack(
             [
@@ -59,6 +67,40 @@ def _paired_distances(X: Tensor, partner: Tensor, metric: str, start: int) -> Te
         return 1 - F.cosine_similarity(points, other, dim=1)
     distance = torch.linalg.vector_norm(points - other, ord=MINKOWSKI_ORDERS[metric], dim=1)
     return distance.square() if metric == "sqeuclidean" else distance
+
+
+def _sparse_distances(X: Any, partners: NDArray, metric: str) -> NDArray:
+    if metric == "precomputed":
+        raise ValueError("rn_targets='distance' needs a dense matrix with metric='precomputed'")
+    norms = None
+    if metric == "cosine":
+        norms = np.sqrt(np.asarray(X.multiply(X).sum(axis=1)).ravel())
+    starts = range(0, len(partners), ROWS_PER_CHUNK)
+    columns = [
+        np.concatenate(
+            [
+                _sparse_pairs(X, start, partners[start : start + ROWS_PER_CHUNK, k], metric, norms)
+                for start in starts
+            ]
+        )
+        for k in range(partners.shape[1])
+    ]
+    return np.stack(columns, axis=1)
+
+
+def _sparse_pairs(
+    X: Any, start: int, partner: NDArray, metric: str, norms: NDArray | None
+) -> NDArray:
+    points = slice(start, start + len(partner))
+    if norms is not None:
+        dots = np.asarray(X[points].multiply(X[partner]).sum(axis=1)).ravel()
+        return 1 - dots / np.maximum(norms[points] * norms[partner], COSINE_EPS)
+    difference = abs(X[points] - X[partner])
+    order = MINKOWSKI_ORDERS[metric]
+    if order == float("inf"):
+        return difference.max(axis=1).toarray().ravel()
+    distance = np.asarray(difference.power(order).sum(axis=1)).ravel() ** (1 / order)
+    return distance**2 if metric == "sqeuclidean" else distance
 
 
 def scaled_targets(distances: Tensor, exponent: float = 1.0) -> Tensor:

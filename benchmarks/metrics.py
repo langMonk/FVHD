@@ -1,8 +1,10 @@
 from dataclasses import dataclass, field
+from typing import Any
 
 import numpy as np
 import torch
 from numpy.typing import NDArray
+from scipy.sparse import issparse
 from scipy.stats import spearmanr
 from sklearn.neighbors import NearestNeighbors
 
@@ -42,6 +44,10 @@ def _order_and_rank(
     return order, rank
 
 
+def _dense(X: Any) -> NDArray:
+    return X.toarray() if issparse(X) else X
+
+
 def _log_weighted_auc(curve: NDArray) -> float:
     weights = 1.0 / np.arange(1, len(curve) + 1)
     return float((curve * weights).sum() / weights.sum())
@@ -57,7 +63,7 @@ class Evaluation:
 
 @dataclass
 class Evaluator:
-    X: NDArray
+    X: Any
     labels: NDArray | None = None
     anchors: int = 1000
     pairs: int = 200_000
@@ -65,6 +71,7 @@ class Evaluator:
     _hd_cache: dict[int, torch.Tensor] = field(default_factory=dict, init=False, repr=False)
 
     def __post_init__(self) -> None:
+        self.X = _dense(self.X)
         rng = np.random.default_rng(self.seed)
         n = len(self.X)
         self._points = torch.as_tensor(np.asarray(self.X), dtype=torch.float64)

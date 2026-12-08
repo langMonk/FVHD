@@ -20,7 +20,7 @@ def initial_positions(
     generator: torch.Generator | None = None,
     n_points: int | None = None,
 ) -> Tensor:
-    shape = (len(X) if X is not None else n_points or 0, n_components)
+    shape = (X.shape[0] if X is not None else n_points or 0, n_components)
     if isinstance(init, np.ndarray):
         return _from_array(init, shape, device)
     if init == "pca" and X is not None:
@@ -40,7 +40,7 @@ def _from_array(init: NDArray, shape: tuple[int, int], device: str) -> Tensor:
 
 
 def _principal_components(X: NDArray, n_components: int) -> NDArray | None:
-    if n_components > min(X.shape) or np.ptp(X, axis=0).max() == 0:
+    if n_components > min(X.shape) or (X.max(axis=0) - X.min(axis=0)).max() == 0:
         return None
     projection = PCA(n_components, random_state=0).fit_transform(X)
     return projection * (PCA_STD / projection[:, 0].std())

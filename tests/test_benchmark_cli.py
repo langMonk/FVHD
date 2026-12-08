@@ -2,6 +2,7 @@ import json
 
 import numpy as np
 import pytest
+from scipy.sparse import random as sparse_random
 
 from benchmarks import datasets, methods, plots, report
 from benchmarks.__main__ import main
@@ -205,3 +206,13 @@ def test_large_two_class_panels_show_class_share_with_one_key_per_row(tmp_path, 
     assert len(first.images) == len(second.images) == 1 and not first.collections
     assert len(first.child_axes) == 1 and not second.child_axes
     assert not scatter.images and scatter.collections
+
+
+def test_sparse_datasets_get_their_own_cached_graph():
+    rng = np.random.default_rng(0)
+    runner = methods.FVHDRunner()
+    for _ in range(2):
+        X = sparse_random(100, 40, density=0.2, format="csr", random_state=rng, dtype=np.float32)
+        runner(X, {"epochs": 1, "nn": 3, "metric": "cosine"}, 0, "cpu")
+
+    assert len(runner._graphs) == 2
