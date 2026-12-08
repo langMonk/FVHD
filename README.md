@@ -2,7 +2,7 @@
 
 FVHD embeds high-dimensional data in 2 or 3 dimensions for visualisation. It keeps only a binary nearest-neighbour graph and a few random pairs per point, and lays them out with a force-directed method in which every epoch costs O(N). It runs on the CPU, on CUDA and on Apple silicon GPUs (MPS). The method comes from the [ICCS 2020 and ICCS 2023 papers](https://github.com/langMonk/FVHD#references); the [wiki](https://github.com/langMonk/FVHD/wiki) describes how this implementation extends it.
 
-![FVHD, UMAP and t-SNE embeddings of MNIST, all of EMNIST ByClass and the 11 million events of HIGGS; image classes by colour and label, HIGGS by the share of signal events in each pixel](https://raw.githubusercontent.com/langMonk/FVHD/main/benchmarks/results/fvhd-umap-tsne.png)
+![FVHD, UMAP and t-SNE embeddings of MNIST, all of EMNIST ByClass, 20 Newsgroups and the 11 million events of HIGGS; classes by colour and label, HIGGS by the share of signal events in each pixel](https://raw.githubusercontent.com/langMonk/FVHD/main/benchmarks/results/fvhd-umap-tsne.png)
 
 ## Installation
 
@@ -69,13 +69,14 @@ All options are described in [Parameters](https://github.com/langMonk/FVHD/wiki/
 
 ## FVHD, UMAP and t-SNE
 
-The figure at the top compares FVHD with [UMAP](https://github.com/lmcinnes/umap) and t-SNE ([openTSNE](https://github.com/pavlin-policar/openTSNE)), each with its default settings, on data of growing size:
+The figure at the top compares FVHD with [UMAP](https://github.com/lmcinnes/umap) and t-SNE ([openTSNE](https://github.com/pavlin-policar/openTSNE)), each with its default settings, on four datasets:
 
 - **MNIST:** 60,000 images of 10 digits.
 - **EMNIST ByClass:** all 814,255 images of 62 letters and digits.
+- **[20 Newsgroups](https://scikit-learn.org/stable/datasets/real_world.html#the-20-newsgroups-text-dataset):** 18,182 posts to 20 newsgroups, as sparse TF-IDF vectors of the 1,500 most frequent words; see [Sparse data](#sparse-data).
 - **[HIGGS](https://archive.ics.uci.edu/dataset/280/higgs):** 11,000,000 simulated collision events with 28 features, each either signal or background.
 
-The images are reduced to 50 dimensions with PCA. Millions of dots hide one another, so the HIGGS panels show the share of signal events in each pixel instead, faded where few events fall. Each caption gives the time on the CPU and the `cf10` of the panel, over 5 seeds on MNIST and from one run elsewhere (see [Speed](#speed)).
+The images are reduced to 50 dimensions with PCA; the posts stay sparse. Millions of dots hide one another, so the HIGGS panels show the share of signal events in each pixel instead, faded where few events fall. Each caption gives the time on the CPU and the `cf10` of the panel, over 5 seeds on MNIST and 20 Newsgroups and from one run elsewhere (see [Speed](#speed)).
 
 All three methods run on the CPU of the same Apple M4 Max, so their times compare like with like. FVHD can also run on the GPU (MPS), which UMAP and openTSNE cannot; the tables give that time separately.
 
@@ -119,25 +120,23 @@ FVHD's times include the neighbour search (4.8 s on EMNIST ByClass, 76 s on HIGG
 
 ## Sparse data
 
-`X` can be a SciPy sparse matrix, such as TF-IDF vectors of documents or binary fingerprints of molecules:
+`X` can be a SciPy sparse matrix, such as TF-IDF vectors of documents or binary fingerprints of molecules. FVHD recognises it and needs no other setting:
 
 ```python
-embedding = FVHD(metric="cosine").fit_transform(X)  # X: scipy.sparse matrix
+embedding = FVHD().fit_transform(X)  # X: scipy.sparse matrix
 ```
 
-FVHD searches the neighbours on the sparse rows themselves. The exact search handles `euclidean`, `cosine` and `manhattan`; above 30,000 points, or for other metrics such as `jaccard`, FVHD uses PyNNDescent. Don't reduce sparse data with a truncated SVD first, as you would images with PCA: on 20 Newsgroups, reducing to 50 dimensions lowered FVHD's `cf10` from 0.41 to 0.32, because the neighbours found in the reduced data are less often from the same newsgroup.
+FVHD searches the neighbours on the sparse rows themselves. TF-IDF rows have unit length, so the default `euclidean` metric finds the same neighbours as `cosine`; for raw counts pass `metric="cosine"`, and for binary fingerprints `metric="jaccard"`. The exact search handles `euclidean`, `cosine` and `manhattan`; above 30,000 points, or for other metrics, FVHD uses PyNNDescent. Don't reduce sparse data with a truncated SVD first, as you would images with PCA: on 20 Newsgroups, reducing to 50 dimensions lowered FVHD's `cf10` from 0.41 to 0.32, because the neighbours found in the reduced data are less often from the same newsgroup.
 
-![FVHD, UMAP and t-SNE embeddings of 20 Newsgroups, coloured and labelled by newsgroup](https://raw.githubusercontent.com/langMonk/FVHD/main/benchmarks/results/newsgroups.png)
-
-[20 Newsgroups](https://scikit-learn.org/stable/datasets/real_world.html#the-20-newsgroups-text-dataset) holds 18,182 posts with at least one of the 1,500 most frequent words, as TF-IDF vectors with 2% non-zeros. Every method uses the cosine distance; the scores are means over 5 seeds:
+20 Newsgroups holds 18,846 posts. Their headers name the newsgroup, so they are removed, with footers and quotes; that leaves 515 posts empty and 149 with none of the 1,500 most frequent words. The other 18,182 posts, in the figure at the top, are TF-IDF vectors of those words with 2% non-zeros. With default settings, over 5 seeds:
 
 | Method | `cf10` | `cf100` | `AUC R_NX` | Time, CPU | FVHD on MPS |
 |---|---|---|---|---|---|
-| FVHD | 0.416 | **0.352** | 0.167 | 2.8 s | 2.6 s |
-| UMAP | 0.376 | 0.347 | 0.115 | **1.4 s** | – |
-| t-SNE | **0.430** | 0.343 | **0.221** | 22.5 s | – |
+| FVHD | 0.416 | **0.352** | 0.167 | 3.1 s | 2.7 s |
+| UMAP | 0.375 | 0.346 | 0.115 | **1.4 s** | – |
+| t-SNE | **0.426** | 0.340 | **0.221** | 32.5 s | – |
 
-FVHD separates the newsgroups nearly as well as t-SNE in an eighth of the time, and better than UMAP. t-SNE keeps local neighbourhoods best; UMAP is the fastest, because the exact neighbour search takes 2.2 s of FVHD's time. No method keeps global structure here (`triplet` 0.52 for all three), because 96% of random pairs of posts lie at a cosine distance above 0.9: half of them share no word. The full tables are in [`newsgroups.md`](https://github.com/langMonk/FVHD/blob/main/benchmarks/results/newsgroups.md) and [`newsgroups-cpu.md`](https://github.com/langMonk/FVHD/blob/main/benchmarks/results/newsgroups-cpu.md).
+FVHD separates the newsgroups nearly as well as t-SNE in a tenth of the time, and better than UMAP. t-SNE keeps local neighbourhoods best. UMAP is the fastest, because the exact neighbour search takes 2.4 s of FVHD's 3.1 s. With `metric="cosine"`, `cf10` changes by at most 0.004 and t-SNE takes 22.5 s. No method keeps global structure here (`triplet` 0.52 for all three), because 96% of random pairs of posts lie at a cosine distance above 0.9: half of them share no word. The full tables are in [`newsgroups-cpu.md`](https://github.com/langMonk/FVHD/blob/main/benchmarks/results/newsgroups-cpu.md), with FVHD on MPS in [`newsgroups.md`](https://github.com/langMonk/FVHD/blob/main/benchmarks/results/newsgroups.md).
 
 ## Documentation
 
