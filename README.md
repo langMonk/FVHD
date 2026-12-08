@@ -80,6 +80,8 @@ The images are reduced to 50 dimensions with PCA; the posts stay sparse. Million
 
 All three methods run on the CPU of the same Apple M4 Max, so their times compare like with like. FVHD can also run on the GPU (MPS), which UMAP and openTSNE cannot; the tables give that time separately.
 
+The tables also give [PaCMAP](https://github.com/YingfanWang/PaCMAP) and [TriMap](https://github.com/eamid/trimap), with their default settings. TriMap's own neighbour search returned a single neighbour per point when built on Apple silicon, so it gets the graph FVHD would search: exact up to 100,000 points, approximate with PyNNDescent above.
+
 On 60,000 images each of MNIST and EMNIST (the balanced split: 47 letters and digits), reduced to 50 dimensions with PCA, the scores are means over 5 seeds, from `python -m benchmarks`:
 
 | Data | Method | `cf10` | `AUC R_NX` | `triplet` | Time, CPU | FVHD on MPS |
@@ -87,36 +89,42 @@ On 60,000 images each of MNIST and EMNIST (the balanced split: 47 letters and di
 | MNIST | FVHD | 0.962 | 0.306 | **0.649** | **1.8 s** | 1.0 s |
 | | UMAP | 0.954 | 0.245 | 0.606 | 2.9 s | – |
 | | t-SNE | **0.963** | **0.367** | 0.621 | 41.3 s | – |
+| | PaCMAP | 0.957 | 0.231 | 0.611 | 6.4 s | – |
+| | TriMap | 0.947 | 0.224 | 0.608 | 8.3 s | – |
 | EMNIST | FVHD | 0.685 | 0.264 | **0.634** | **1.8 s** | 1.0 s |
 | | UMAP | 0.585 | 0.205 | 0.597 | 2.9 s | – |
 | | t-SNE | **0.689** | **0.315** | 0.609 | 41.7 s | – |
+| | PaCMAP | 0.579 | 0.182 | 0.583 | 6.6 s | – |
+| | TriMap | 0.446 | 0.156 | 0.597 | 8.3 s | – |
 
 - `cf10`: share of a point's 10 nearest neighbours in the embedding that have its class; class separation
 - `AUC R_NX`: how well neighbourhoods of every size are kept, from 0 (random) to 1
 - `triplet`: share of random triplets whose order of distances is kept; global structure, from 0.5 (random) to 1
 
-FVHD separates the classes nearly as well as t-SNE, far better than UMAP on EMNIST, and keeps the most global structure. t-SNE keeps local neighbourhoods best, at 23 times the time of FVHD; FVHD keeps them better than UMAP. FVHD's late phase draws each class into a tight cluster, so its clusters look smaller and further apart. On MPS, FVHD scores within 0.001 of the CPU.
+FVHD separates the classes nearly as well as t-SNE, far better than UMAP on EMNIST, and keeps the most global structure. t-SNE keeps local neighbourhoods best, at 23 times the time of FVHD; FVHD keeps them better than UMAP. PaCMAP and TriMap score below FVHD on every measure here, and take 3.6–4.6 times as long. FVHD's late phase draws each class into a tight cluster, so its clusters look smaller and further apart. On MPS, FVHD scores within 0.001 of the CPU.
 
-Times include the neighbour search, 0.8 s of FVHD's total. They are medians, so they leave out the first fit of each process, in which FVHD loads its compiled CPU step (2.0 s for that fit) and UMAP compiles its Numba code. On MPS, FVHD's first fit takes only 0.1 s longer. The full tables, with more metrics, are in [`benchmarks/results/comparison.md`](https://github.com/langMonk/FVHD/blob/main/benchmarks/results/comparison.md), with FVHD on the CPU in [`comparison-cpu.md`](https://github.com/langMonk/FVHD/blob/main/benchmarks/results/comparison-cpu.md).
+Times include the neighbour search, 0.8 s of FVHD's total. They are medians, so they leave out the first fit of each process, in which FVHD loads its compiled CPU step (2.0 s for that fit) and UMAP compiles its Numba code. On MPS, FVHD's first fit takes only 0.1 s longer. The full tables, with more metrics, are in [`benchmarks/results/comparison.md`](https://github.com/langMonk/FVHD/blob/main/benchmarks/results/comparison.md), with FVHD on the CPU in [`comparison-cpu.md`](https://github.com/langMonk/FVHD/blob/main/benchmarks/results/comparison-cpu.md) and PaCMAP and TriMap in [`references.md`](https://github.com/langMonk/FVHD/blob/main/benchmarks/results/references.md).
 
 ## Speed
 
-Every epoch costs O(N), so FVHD scales to large data. One seed each, all three methods on the CPU of an Apple M4 Max:
+Every epoch costs O(N), so FVHD scales to large data. One seed each, every method on the CPU of an Apple M4 Max:
 
 | Data | Method | `cf10` | `AUC R_NX` | `triplet` | `spearman` | Time, CPU | FVHD on MPS |
 |---|---|---|---|---|---|---|---|
 | EMNIST ByClass, 814,255 × 50 | FVHD | 0.731 | 0.236 | **0.647** | **0.432** | **18.1 s** | 7.4 s |
 | | UMAP | 0.680 | 0.180 | 0.584 | 0.224 | 84.8 s | – |
 | | t-SNE | **0.734** | **0.257** | 0.595 | 0.260 | 436 s | – |
+| | PaCMAP | 0.670 | 0.174 | 0.598 | 0.266 | 122 s | – |
+| | TriMap | 0.588 | 0.155 | 0.593 | 0.154 | 127 s | – |
 | HIGGS, 11,000,000 × 28 | FVHD | 0.544 | 0.107 | **0.666** | **0.566** | **374 s** | 165 s |
 | | UMAP | 0.532 | 0.073 | 0.552 | 0.106 | 814 s | – |
 | | t-SNE | **0.562** | **0.112** | 0.562 | 0.113 | 5.1 h | – |
 
 - `spearman`: rank correlation between the distances of random pairs before and after; global structure
 
-On the CPU, FVHD is 4.7 times faster than UMAP and 24 times faster than t-SNE on EMNIST ByClass. On HIGGS it is 2.2 times faster than UMAP and 49 times faster than t-SNE, and keeps far more of the global structure. On MPS it runs 2.3–2.5 times faster still, with scores within 0.002 of the CPU. No method separates the HIGGS classes: `cf10` stays near 0.53, the share of signal events.
+On the CPU, FVHD is 4.7 times faster than UMAP and 24 times faster than t-SNE on EMNIST ByClass. On HIGGS it is 2.2 times faster than UMAP and 49 times faster than t-SNE, and keeps far more of the global structure. PaCMAP and TriMap take about 7 times as long as FVHD on EMNIST ByClass and score below it on every measure. On MPS FVHD runs 2.3–2.5 times faster still, with scores within 0.002 of the CPU. No method separates the HIGGS classes: `cf10` stays near 0.53, the share of signal events.
 
-FVHD's times include the neighbour search (4.8 s on EMNIST ByClass, 76 s on HIGGS). An epoch of 1,000,000 points takes 6.5 ms on the CPU and 0.9 ms on MPS; see [Performance](https://github.com/langMonk/FVHD/wiki/Performance). On HIGGS, the FVHD run peaked at about 28 GB of memory on the CPU and on MPS, scoring included. The full tables are in [`benchmarks/results`](https://github.com/langMonk/FVHD/tree/main/benchmarks/results): `emnist-byclass.md` and `higgs.md`, with FVHD on the CPU in `emnist-byclass-cpu.md` and `higgs-cpu.md`.
+FVHD's times include the neighbour search (4.8 s on EMNIST ByClass, 76 s on HIGGS). An epoch of 1,000,000 points takes 6.5 ms on the CPU and 0.9 ms on MPS; see [Performance](https://github.com/langMonk/FVHD/wiki/Performance). On HIGGS, the FVHD run peaked at about 28 GB of memory on the CPU and on MPS, scoring included. The full tables are in [`benchmarks/results`](https://github.com/langMonk/FVHD/tree/main/benchmarks/results): `emnist-byclass.md` and `higgs.md`, with FVHD on the CPU in `emnist-byclass-cpu.md` and `higgs-cpu.md`, and PaCMAP and TriMap in `references-large.md`.
 
 ## Sparse data
 
@@ -135,8 +143,10 @@ FVHD searches the neighbours on the sparse rows themselves. TF-IDF rows have uni
 | FVHD | 0.416 | **0.352** | 0.167 | 3.1 s | 2.7 s |
 | UMAP | 0.375 | 0.346 | 0.115 | **1.4 s** | – |
 | t-SNE | **0.426** | 0.340 | **0.221** | 32.5 s | – |
+| PaCMAP | 0.298 | 0.285 | 0.079 | 2.4 s | – |
+| TriMap | 0.353 | 0.328 | 0.101 | 5.4 s | – |
 
-FVHD separates the newsgroups nearly as well as t-SNE in a tenth of the time, and better than UMAP. t-SNE keeps local neighbourhoods best. UMAP is the fastest, because the exact neighbour search takes 2.4 s of FVHD's 3.1 s. With `metric="cosine"`, `cf10` changes by at most 0.004 and t-SNE takes 22.5 s. No method keeps global structure here (`triplet` 0.52 for all three), because 96% of random pairs of posts lie at a cosine distance above 0.9: half of them share no word. The full tables are in [`newsgroups-cpu.md`](https://github.com/langMonk/FVHD/blob/main/benchmarks/results/newsgroups-cpu.md), with FVHD on MPS in [`newsgroups.md`](https://github.com/langMonk/FVHD/blob/main/benchmarks/results/newsgroups.md).
+FVHD separates the newsgroups nearly as well as t-SNE in a tenth of the time, and better than UMAP. t-SNE keeps local neighbourhoods best. UMAP is the fastest, because the exact neighbour search takes 2.4 s of FVHD's 3.1 s. PaCMAP and TriMap separate the newsgroups less well than UMAP. PaCMAP first reduces the posts to 100 dimensions with its own truncated SVD; with `apply_pca=False` its `cf10` rises to 0.356, in 7.4 s. With `metric="cosine"`, `cf10` changes by at most 0.004 and t-SNE takes 22.5 s. No method keeps global structure here (`triplet` 0.52–0.53 for all five), because 96% of random pairs of posts lie at a cosine distance above 0.9: half of them share no word. The full tables are in [`newsgroups-cpu.md`](https://github.com/langMonk/FVHD/blob/main/benchmarks/results/newsgroups-cpu.md), with FVHD on MPS in [`newsgroups.md`](https://github.com/langMonk/FVHD/blob/main/benchmarks/results/newsgroups.md) and PaCMAP and TriMap in [`references-newsgroups.md`](https://github.com/langMonk/FVHD/blob/main/benchmarks/results/references-newsgroups.md).
 
 ## Documentation
 
