@@ -65,7 +65,7 @@ Reducing the data to 50 dimensions first makes the neighbour search much cheaper
 | `mutual_neighbors_epochs` | 300 | A late phase that separates the classes; `None` keeps more global structure instead |
 | `random_state` | `None` | Seed; the same seed repeats the embedding exactly on the CPU, and on MPS and CUDA in 2 or 3 dimensions |
 
-All options are described in [Parameters](https://github.com/langMonk/FVHD/wiki/Parameters). A precomputed neighbour graph can replace `X`; see [Neighbour graphs](https://github.com/langMonk/FVHD/wiki/Neighbour-graphs).
+All options are described in [Parameters](https://github.com/langMonk/FVHD/wiki/Parameters). A precomputed neighbour graph can replace `X`; see [Neighbour graphs](https://github.com/langMonk/FVHD/wiki/Neighbour-graphs). `X` can also be a SciPy sparse matrix; see [Sparse data](#sparse-data).
 
 ## FVHD, UMAP and t-SNE
 
@@ -116,6 +116,28 @@ Every epoch costs O(N), so FVHD scales to large data. One seed each, all three m
 On the CPU, FVHD is 4.7 times faster than UMAP and 24 times faster than t-SNE on EMNIST ByClass. On HIGGS it is 2.2 times faster than UMAP and 49 times faster than t-SNE, and keeps far more of the global structure. On MPS it runs 2.3–2.5 times faster still, with scores within 0.002 of the CPU. No method separates the HIGGS classes: `cf10` stays near 0.53, the share of signal events.
 
 FVHD's times include the neighbour search (4.8 s on EMNIST ByClass, 76 s on HIGGS). An epoch of 1,000,000 points takes 6.5 ms on the CPU and 0.9 ms on MPS; see [Performance](https://github.com/langMonk/FVHD/wiki/Performance). On HIGGS, the FVHD run peaked at about 28 GB of memory on the CPU and on MPS, scoring included. The full tables are in [`benchmarks/results`](https://github.com/langMonk/FVHD/tree/main/benchmarks/results): `emnist-byclass.md` and `higgs.md`, with FVHD on the CPU in `emnist-byclass-cpu.md` and `higgs-cpu.md`.
+
+## Sparse data
+
+`X` can be a SciPy sparse matrix, such as TF-IDF vectors of documents or binary fingerprints of molecules:
+
+```python
+embedding = FVHD(metric="cosine").fit_transform(X)  # X: scipy.sparse matrix
+```
+
+FVHD searches the neighbours on the sparse rows themselves. The exact search handles `euclidean`, `cosine` and `manhattan`; above 30,000 points, or for other metrics such as `jaccard`, FVHD uses PyNNDescent. Don't reduce sparse data with a truncated SVD first, as you would images with PCA: on 20 Newsgroups, reducing to 50 dimensions lowered FVHD's `cf10` from 0.41 to 0.32, because the neighbours found in the reduced data are less often from the same newsgroup.
+
+![FVHD, UMAP and t-SNE embeddings of 20 Newsgroups, coloured and labelled by newsgroup](https://raw.githubusercontent.com/langMonk/FVHD/main/benchmarks/results/newsgroups.png)
+
+[20 Newsgroups](https://scikit-learn.org/stable/datasets/real_world.html#the-20-newsgroups-text-dataset) holds 18,182 posts with at least one of the 1,500 most frequent words, as TF-IDF vectors with 2% non-zeros. Every method uses the cosine distance; the scores are means over 5 seeds:
+
+| Method | `cf10` | `cf100` | `AUC R_NX` | Time, CPU | FVHD on MPS |
+|---|---|---|---|---|---|
+| FVHD | 0.416 | **0.352** | 0.167 | 2.8 s | 2.6 s |
+| UMAP | 0.376 | 0.347 | 0.115 | **1.4 s** | – |
+| t-SNE | **0.430** | 0.343 | **0.221** | 22.5 s | – |
+
+FVHD separates the newsgroups nearly as well as t-SNE in an eighth of the time, and better than UMAP. t-SNE keeps local neighbourhoods best; UMAP is the fastest, because the exact neighbour search takes 2.2 s of FVHD's time. No method keeps global structure here (`triplet` 0.52 for all three), because 96% of random pairs of posts lie at a cosine distance above 0.9: half of them share no word. The full tables are in [`newsgroups.md`](https://github.com/langMonk/FVHD/blob/main/benchmarks/results/newsgroups.md) and [`newsgroups-cpu.md`](https://github.com/langMonk/FVHD/blob/main/benchmarks/results/newsgroups-cpu.md).
 
 ## Documentation
 

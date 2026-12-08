@@ -9,6 +9,7 @@ from sklearn.neighbors import VALID_METRICS_SPARSE, NearestNeighbors
 
 KnnBackend = Literal["auto", "exact", "nndescent"]
 APPROXIMATE_AFTER = 100_000
+APPROXIMATE_SPARSE_AFTER = 30_000
 MIN_NNDESCENT_SEARCH = 30
 NNDESCENT_ALIASES = {"cityblock": "manhattan"}
 
@@ -43,11 +44,12 @@ def resolve_backend(
                 f"knn_backend='nndescent' does not support metric={metric!r} on {data}data"
             )
         return backend
-    if backend == "exact" or (n_points <= APPROXIMATE_AFTER and exact_supports(metric, sparse)):
+    limit = APPROXIMATE_SPARSE_AFTER if sparse else APPROXIMATE_AFTER
+    if backend == "exact" or (n_points <= limit and exact_supports(metric, sparse)):
         return "exact"
     if nndescent_metric(metric, sparse) is not None:
         return "nndescent"
-    if n_points > APPROXIMATE_AFTER and not nndescent_installed():
+    if n_points > limit and not nndescent_installed():
         warnings.warn(
             f"Exact neighbour search on {n_points:,} points is slow; "
             "pip install fvhd[fast] for approximate search",

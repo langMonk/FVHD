@@ -74,10 +74,16 @@ def test_sparse_data_start_at_their_principal_components():
 
 
 @needs_nndescent
-def test_auto_uses_nndescent_when_only_it_has_the_sparse_metric():
+def test_auto_uses_nndescent_for_large_sparse_data_and_metrics_exact_search_lacks():
     assert resolve_backend("auto", 100, "jaccard", sparse=True) == "nndescent"
     assert resolve_backend("auto", 100, "cosine", sparse=True) == "exact"
     assert resolve_backend("auto", 100, "jaccard", sparse=False) == "exact"
+    assert (
+        resolve_backend("auto", search.APPROXIMATE_SPARSE_AFTER, "cosine", sparse=True) == "exact"
+    )
+    assert (
+        resolve_backend("auto", search.APPROXIMATE_SPARSE_AFTER + 1, "cosine", True) == "nndescent"
+    )
     with pytest.raises(ValueError, match="sparse data"):
         resolve_backend("nndescent", 100, "dot", sparse=True)
 

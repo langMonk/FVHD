@@ -1,0 +1,145 @@
+{
+ "meta": {
+  "fvhd": "0.3.1",
+  "commit": "4e2e2576f79f7ac75c5d8d54c9cc25748895e382",
+  "dirty": false,
+  "python": "3.14.5",
+  "torch": "2.10.0",
+  "platform": "Darwin arm64",
+  "baselines": {
+   "umap-learn": "0.6.0",
+   "openTSNE": "1.0.4",
+   "pacmap": "0.9.1",
+   "trimap": null
+  }
+ },
+ "settings": {
+  "device": "cpu",
+  "seeds": 5,
+  "max_samples": 60000,
+  "pca": 50,
+  "anchors": 1000
+ },
+ "runs": [
+  {
+   "dataset": "newsgroups",
+   "n": 18182,
+   "dims": 1500,
+   "method": "fvhd:metric=cosine",
+   "seed": 0,
+   "graph_s": 2.25,
+   "embed_s": 3.218,
+   "scores": {
+    "cf2": 0.45919,
+    "cf10": 0.41613,
+    "cf100": 0.35267,
+    "cf": 0.37853,
+    "auc_rnx": 0.16861,
+    "qnx15": 0.2682,
+    "trust15": 0.86052,
+    "cont15": 0.86229,
+    "trust50": 0.77763,
+    "cont50": 0.81044,
+    "auc_gnn": 0.026,
+    "triplet": 0.52458,
+    "spearman": 0.04234
+   }
+  },
+  {
+   "dataset": "newsgroups",
+   "n": 18182,
+   "dims": 1500,
+   "method": "fvhd:metric=cosine",
+   "seed": 1,
+   "graph_s": 2.25,
+   "embed_s": 0.57,
+   "scores": {
+    "cf2": 0.45537,
+    "cf10": 0.41493,
+    "cf100": 0.35287,
+    "cf": 0.37725,
+    "auc_rnx": 0.16582,
+    "qnx15": 0.26947,
+    "trust15": 0.85647,
+    "cont15": 0.86241,
+    "trust50": 0.77551,
+    "cont50": 0.80925,
+    "auc_gnn": 0.02283,
+    "triplet": 0.52454,
+    "spearman": 0.04396
+   }
+  },
+  {
+   "dataset": "newsgroups",
+   "n": 18182,
+   "dims": 1500,
+   "method": "fvhd:metric=cosine",
+   "seed": 2,
+   "graph_s": 2.25,
+   "embed_s": 0.566,
+   "scores": {
+    "cf2": 0.45674,
+    "cf10": 0.41754,
+    "cf100": 0.35178,
+    "cf": 0.37697,
+    "auc_rnx": 0.16384,
+    "qnx15": 0.26793,
+    "trust15": 0.85977,
+    "cont15": 0.86364,
+    "trust50": 0.77403,
+    "cont50": 0.81117,
+    "auc_gnn": 0.02257,
+    "triplet": 0.52451,
+    "spearman": 0.04408
+   }
+  },
+  {
+   "dataset": "newsgroups",
+   "n": 18182,
+   "dims": 1500,
+   "method": "fvhd:metric=cosine",
+   "seed": 3,
+   "graph_s": 2.25,
+   "embed_s": 0.567,
+   "scores": {
+    "cf2": 0.45347,
+    "cf10": 0.4149,
+    "cf100": 0.34957,
+    "cf": 0.37572,
+    "auc_rnx": 0.17031,
+    "qnx15": 0.27107,
+    "trust15": 0.85599,
+    "cont15": 0.86408,
+    "trust50": 0.77353,
+    "cont50": 0.81212,
+    "auc_gnn": 0.01753,
+    "triplet": 0.52547,
+    "spearman": 0.04709
+   }
+  },
+  {
+   "dataset": "newsgroups",
+   "n": 18182,
+   "dims": 1500,
+   "method": "fvhd:metric=cosine",
+   "seed": 4,
+   "graph_s": 2.25,
+   "embed_s": 0.589,
+   "scores": {
+    "cf2": 0.45328,
+    "cf10": 0.41509,
+    "cf100": 0.35303,
+    "cf": 0.37768,
+    "auc_rnx": 0.16538,
+    "qnx15": 0.2658,
+    "trust15": 0.85377,
+    "cont15": 0.86402,
+    "trust50": 0.77339,
+    "cont50": 0.81092,
+    "auc_gnn": 0.02441,
+    "triplet": 0.52396,
+    "spearman": 0.04353
+   }
+  }
+ ]
+}

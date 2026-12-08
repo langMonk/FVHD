@@ -162,7 +162,8 @@ class FVHD(BaseEstimator):
                 None decides by the device and the size of the fit.
                 Ignored with an optimizer.
             knn_backend (str): Neighbour search: 'exact', 'nndescent' (approximate, needs
-                pynndescent) or 'auto', which picks nndescent above 100,000 points.
+                pynndescent) or 'auto', which picks nndescent above 100,000 points, or
+                30,000 sparse ones.
             memory (str | joblib.Memory | None): Where to cache the neighbour search.
             rn_target_exponent (float): Raise the distance targets to this power before
                 scaling them to a mean of 1; above 1 far pairs end up further apart.
