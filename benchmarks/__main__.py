@@ -249,10 +249,15 @@ def main(argv: list[str] | None = None) -> int:
     runner.add_argument("--seeds", type=int, default=5)
     runner.add_argument("--device", default="auto", help="auto, cpu, cuda or mps (default: auto)")
     runner.add_argument("--max-samples", type=int, default=60_000)
-    runner.add_argument("--pca", type=int, default=50, help="0 disables PCA (default: 50)")
+    runner.add_argument(
+        "--pca",
+        type=int,
+        default=50,
+        help="0 disables PCA, sparse data keep their features (default: 50)",
+    )
     runner.add_argument("--anchors", type=int, default=1000, help="query points for rank metrics")
     runner.add_argument("--data-root", type=Path, default=ROOT)
-    runner.add_argument("--download", action="store_true", help="fetch missing image datasets")
+    runner.add_argument("--download", action="store_true", help="fetch missing datasets")
     runner.add_argument("--plots", type=Path, help="folder for PNG plots of the first seed")
     runner.add_argument("--gallery", type=Path, help="PNG of all embeddings side by side")
     runner.add_argument("--embeddings", type=Path, help="folder for the first seed's embeddings")

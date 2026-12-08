@@ -1,9 +1,11 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
+from scipy.sparse import issparse
 from sklearn.decomposition import PCA
 
 IMAGE_DATASETS = {
@@ -12,14 +14,15 @@ IMAGE_DATASETS = {
     "emnist": "EMNIST",
     "emnist-byclass": "EMNIST ByClass",
 }
-TITLES = {**IMAGE_DATASETS, "higgs": "HIGGS"}
+TITLES = {**IMAGE_DATASETS, "higgs": "HIGGS", "newsgroups": "20 Newsgroups"}
 HIGGS_URL = "https://archive.ics.uci.edu/static/public/280/higgs.zip"
+NEWSGROUPS_WORDS = 1500
 
 
 @dataclass
 class Dataset:
     name: str
-    X: NDArray
+    X: Any
     labels: NDArray | None
     classes: list[str] | None = None
 
@@ -79,6 +82,30 @@ def _higgs(root: Path, download: bool) -> tuple[NDArray, NDArray, list[str]]:
         return data["X"], data["y"], ["background", "signal"]
 
 
+def _newsgroups(root: Path, download: bool) -> tuple[Any, NDArray, list[str]]:
+    """The posts of 20 Newsgroups without headers, footers and quotes, as sparse TF-IDF of the
+    1,500 most frequent words, 2% non-zeros; posts with none of them are left out."""
+    from sklearn.datasets import fetch_20newsgroups
+    from sklearn.feature_extraction.text import TfidfVectorizer
+
+    folder = root / "newsgroups"
+    try:
+        news = fetch_20newsgroups(
+            data_home=str(folder),
+            subset="all",
+            remove=("headers", "footers", "quotes"),
+            download_if_missing=download,
+        )
+    except OSError as error:
+        raise FileNotFoundError(
+            f"newsgroups not found under {folder}. Pass --data-root, or --download to fetch it."
+        ) from error
+    words = TfidfVectorizer(stop_words="english", max_features=NEWSGROUPS_WORDS, sublinear_tf=True)
+    X = words.fit_transform(news.data)
+    kept = X.getnnz(axis=1) > 0
+    return X[kept], news.target[kept], list(news.target_names)
+
+
 def _digits() -> tuple[NDArray, NDArray]:
     from sklearn.datasets import load_digits
 
@@ -121,19 +148,23 @@ def load(
         X, labels, classes = _images(name, root, download)
     elif name == "higgs":
         X, labels, classes = _higgs(root, download)
+    elif name == "newsgroups":
+        X, labels, classes = _newsgroups(root, download)
     elif name in GENERATED:
         X, labels = GENERATED[name]()
     elif name.startswith("npz:"):
         X, labels = _npz(name.removeprefix("npz:"))
         name = Path(name.removeprefix("npz:")).stem
     else:
-        known = ", ".join([*IMAGE_DATASETS, "higgs", *GENERATED])
+        known = ", ".join([*IMAGE_DATASETS, "higgs", "newsgroups", *GENERATED])
         raise ValueError(f"Unknown dataset {name!r}. Known: {known}, npz:<path>")
 
-    shuffled = np.random.default_rng(0).permutation(len(X))[:max_samples]
+    shuffled = np.random.default_rng(0).permutation(X.shape[0])[:max_samples]
     X = X[shuffled]
     labels = None if labels is None else labels[shuffled]
 
+    if issparse(X):
+        return Dataset(name, X.astype(np.float32), labels, classes)
     if pca and X.shape[1] > pca:
         X = PCA(n_components=pca, random_state=0).fit_transform(X)
     return Dataset(name, np.ascontiguousarray(X, dtype=np.float32), labels, classes)

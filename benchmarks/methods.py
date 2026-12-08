@@ -9,6 +9,7 @@ from typing import Any
 import numpy as np
 import torch
 from numpy.typing import NDArray
+from scipy.sparse import issparse
 from sklearn.neighbors import NearestNeighbors
 
 from fvhd import FVHD
@@ -63,8 +64,11 @@ def parse(spec: str) -> Method:
     return Method(name, options)
 
 
-def _content_hash(X: NDArray) -> bytes:
-    return hashlib.blake2b(np.ascontiguousarray(X).data).digest()
+def _content_hash(X: Any) -> bytes:
+    digest = hashlib.blake2b()
+    for part in (X.data, X.indices, X.indptr) if issparse(X) else (X,):
+        digest.update(np.ascontiguousarray(part).data)
+    return digest.digest()
 
 
 class FVHDRunner:

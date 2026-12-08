@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+from scipy.sparse import csr_matrix
 from sklearn.manifold import trustworthiness
 
 from benchmarks.metrics import Evaluator, class_purity, drop_self, embedding_neighbors
@@ -129,3 +130,13 @@ def test_embedding_neighbors_excludes_self_with_duplicate_points():
 
     assert neighbors.shape == (30, 5)
     assert not (neighbors == np.arange(30)[:, None]).any()
+
+
+def test_sparse_data_score_like_the_same_data_dense(data):
+    X, labels = data
+    embedding = np.random.default_rng(1).normal(size=(N, 2))
+
+    dense = Evaluator(X, labels, anchors=100)(embedding).scores
+    sparse = Evaluator(csr_matrix(X), labels, anchors=100)(embedding).scores
+
+    assert sparse == dense

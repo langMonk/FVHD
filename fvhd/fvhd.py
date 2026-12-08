@@ -3,6 +3,7 @@ from typing import Any
 
 import numpy as np
 import torch
+from scipy.sparse import issparse, sparray, spmatrix
 from sklearn.base import BaseEstimator
 from sklearn.utils import check_random_state
 from sklearn.utils.validation import check_memory, validate_data
@@ -47,6 +48,7 @@ from .schedules import STEP_FACTORS
 from .spread import DensityField
 from .stress import Kernel, stress
 
+Data = np.ndarray | torch.Tensor | sparray | spmatrix
 MIN_COMPONENT_SHARE = 0.9
 LOG_EVERY = 100
 
@@ -142,7 +144,8 @@ class FVHD(BaseEstimator):
             shared_neighbors (Optional[int]): Weight each neighbor edge by the Jaccard
                 overlap of both points' nearest neighbors, this many each plus the point
                 itself; None turns it off.
-            metric (str): Distance metric for KNN.
+            metric (str): Distance metric for KNN. On sparse X the exact search supports
+                euclidean, manhattan and cosine; nndescent adds others, such as jaccard.
             n_jobs (int): Threads for the neighbour search and the CPU kernel; -1 uses all
                 cores (the performance cores for the kernel on Apple silicon).
             config (Optional[FVHDConfig]): Configuration object.
@@ -205,6 +208,11 @@ class FVHD(BaseEstimator):
         if isinstance(config, FVHDConfig):
             self._expand_config(config)
 
+    def __sklearn_tags__(self):
+        tags = super().__sklearn_tags__()
+        tags.input_tags.sparse = True
+        return tags
+
     def _expand_config(self, config: FVHDConfig) -> None:
         fields = FVHDConfig.model_fields
         changed = [
@@ -223,12 +231,12 @@ class FVHD(BaseEstimator):
             raise TypeError("config must be an FVHDConfig passed to the constructor")
         return FVHDConfig(**{name: getattr(self, name) for name in FVHDConfig.model_fields})
 
-    def fit(self, X: np.ndarray | torch.Tensor, y=None, **kwargs):
+    def fit(self, X: Data, y=None, **kwargs):
         """
         Fit the model to X.
 
         Args:
-            X: Input data.
+            X: Input data, dense or SciPy sparse.
             y: Ignored.
             **kwargs: Additional arguments passed to fit_transform.
 
@@ -238,15 +246,13 @@ class FVHD(BaseEstimator):
         self.fit_transform(X, y, **kwargs)
         return self
 
-    def fit_transform(
-        self, X: np.ndarray | torch.Tensor | None, y=None, **fit_params
-    ) -> np.ndarray:
+    def fit_transform(self, X: Data | None, y=None, **fit_params) -> np.ndarray:
         """
         Fit the model to X and return the transformed data.
 
         Args:
-            X: Input data. May be None when a neighbor graph is given, with init other than
-                'pca' and rn_targets='unit' or kernel='cauchy'.
+            X: Input data, dense or SciPy sparse. May be None when a neighbor graph is given,
+                with init other than 'pca' and rn_targets='unit' or kernel='cauchy'.
             y: Ignored.
             **fit_params: Additional parameters including:
                 - nn_idx (Optional[np.ndarray]): Precomputed nearest neighbor idxs.
@@ -331,9 +337,7 @@ class FVHD(BaseEstimator):
         kernel = isinstance(backend, NativeBackend | KernelBackend)
         return DensityField(self.spread, n_points, self._spread_every, kernel)
 
-    def _validated_data(
-        self, X: np.ndarray | torch.Tensor | None, nn_idx: np.ndarray | None, config: FVHDConfig
-    ) -> np.ndarray | None:
+    def _validated_data(self, X: Data | None, nn_idx: np.ndarray | None, config: FVHDConfig) -> Any:
         if X is None:
             if nn_idx is None:
                 raise ValueError("X is required unless nn_idx or graph is given")
@@ -343,7 +347,9 @@ class FVHD(BaseEstimator):
                 raise ValueError("rn_targets='distance' needs X; pass rn_targets='unit'")
             return None
         X_np = X.cpu().numpy() if isinstance(X, torch.Tensor) else X
-        return validate_data(self, X_np, dtype=[np.float64, np.float32], ensure_min_samples=2)
+        return validate_data(
+            self, X_np, accept_sparse="csr", dtype=[np.float64, np.float32], ensure_min_samples=2
+        )
 
     def _late_start(self) -> int | None:
         if self.optimizer is not None or not self.mutual_neighbors_epochs:
@@ -414,7 +420,8 @@ class FVHD(BaseEstimator):
     ) -> Tensor:
         if not config.graded_targets or X is None:
             return torch.ones(partners.shape, device=device)
-        distances = original_distances(torch.from_numpy(X), partners.T, self.metric)
+        source = X if issparse(X) else torch.from_numpy(X)
+        distances = original_distances(source, partners.T, self.metric)
         exponent = config.rn_target_exponent
         return scaled_targets(distances, exponent).T.contiguous().to(device, torch.float32)
 
@@ -435,7 +442,7 @@ class FVHD(BaseEstimator):
         if nn_idx is None:
             if X is None:
                 raise ValueError("X is required unless nn_idx or graph is given")
-            k = max(self.nn, min(wanted, len(X) - 1))
+            k = max(self.nn, min(wanted, X.shape[0] - 1))
             neighbors = self._nearest_neighbors(X, k)
         else:
             neighbors = drop_self(nn_idx, max(self.nn, min(wanted, usable_neighbors(nn_idx))))
@@ -462,7 +469,7 @@ class FVHD(BaseEstimator):
         )
 
     def _nearest_neighbors(self, X: np.ndarray, k: int) -> np.ndarray:
-        backend = resolve_backend(self.knn_backend, len(X), self.metric)
+        backend = resolve_backend(self.knn_backend, X.shape[0], self.metric, issparse(X))
         seeded = backend == "nndescent" and isinstance(self.random_state, int)
         search = check_memory(self.memory).cache(nearest_neighbors, ignore=["n_jobs"])
         seed = self.random_state if seeded else None
