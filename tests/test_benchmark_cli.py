@@ -2,6 +2,7 @@ import json
 
 import numpy as np
 import pytest
+from scipy.sparse import csr_matrix
 from scipy.sparse import random as sparse_random
 
 from benchmarks import datasets, methods, plots, report
@@ -119,6 +120,15 @@ def test_installed_baselines_are_not_silently_broken(name, module):
     pytest.importorskip(module)
     data = datasets.load("digits")
     embedding = methods.run(methods.parse(name), data.X, 0, "cpu").embedding
+
+    assert Evaluator(data.X, data.labels)(embedding).scores["cf10"] > 0.9
+
+
+@pytest.mark.parametrize("name", ["pacmap", "trimap"])
+def test_dense_only_baselines_take_sparse_rows(name):
+    pytest.importorskip(name)
+    data = datasets.load("digits")
+    embedding = methods.run(methods.parse(name), csr_matrix(data.X), 0, "cpu").embedding
 
     assert Evaluator(data.X, data.labels)(embedding).scores["cf10"] > 0.9
 

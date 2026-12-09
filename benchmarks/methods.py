@@ -10,9 +10,9 @@ import numpy as np
 import torch
 from numpy.typing import NDArray
 from scipy.sparse import issparse
-from sklearn.neighbors import NearestNeighbors
 
 from fvhd import FVHD
+from fvhd.knn.search import nearest_neighbors
 
 TRIMAP_EXTRA_NEIGHBORS = 50
 TITLES = {
@@ -75,7 +75,7 @@ class FVHDRunner:
     def __init__(self) -> None:
         self._graphs: dict[Any, tuple[NDArray, NDArray | None, NDArray | None, float]] = {}
 
-    def __call__(self, X: NDArray, options: dict[str, Any], seed: int, device: str) -> Run:
+    def __call__(self, X: Any, options: dict[str, Any], seed: int, device: str) -> Run:
         arguments: dict[str, Any] = {"device": device, "verbose": False, **options}
         model = FVHD(**arguments)
 
@@ -110,34 +110,42 @@ def _import(module: str, group: str) -> Any:
         raise ImportError(f"{module} is not installed. Run: uv sync --group {group}") from error
 
 
+def _dense(X: Any) -> NDArray:
+    return X.toarray() if issparse(X) else X
+
+
 def _cpu_baseline(
-    module: str, build: Callable[[Any, dict[str, Any], int], Any]
+    module: str, build: Callable[[Any, dict[str, Any], int], Any], dense: bool = False
 ) -> Callable[..., Run]:
-    def run(X: NDArray, options: dict[str, Any], seed: int, device: str) -> Run:
+    def run(X: Any, options: dict[str, Any], seed: int, device: str) -> Run:
         np.random.seed(seed)
         model = build(_import(module, "benchmark"), options, seed)
         start = time.perf_counter()
         fit = model.fit if module == "openTSNE" else model.fit_transform
-        embedding = np.asarray(fit(X))
+        embedding = np.asarray(fit(_dense(X) if dense else X))
         return Run(embedding, time.perf_counter() - start, None)
 
     return run
 
 
-def _trimap_on_exact_graph(X: NDArray, options: dict[str, Any], seed: int, device: str) -> Run:
+def _trimap_on_fvhd_graph(X: Any, options: dict[str, Any], seed: int, device: str) -> Run:
     package = _import("trimap", "benchmark-trimap")
     np.random.seed(seed)
     model = package.TRIMAP(verbose=False, **options)
 
     start = time.perf_counter()
-    k = min(model.n_inliers + TRIMAP_EXTRA_NEIGHBORS, len(X) - 1)
-    search = NearestNeighbors(n_neighbors=k, n_jobs=-1).fit(X)
-    distances, neighbors = search.kneighbors(X)
-    model.knn_tuple = (neighbors.astype(np.int32), distances.astype(np.float32))
+    n = X.shape[0]
+    k = min(model.n_inliers + TRIMAP_EXTRA_NEIGHBORS, n - 1)
+    neighbors, distances = nearest_neighbors(X, k - 1, random_state=seed)
+    itself = np.arange(n)[:, None]
+    model.knn_tuple = (
+        np.hstack([itself, neighbors]).astype(np.int32),
+        np.hstack([np.zeros((n, 1)), distances]).astype(np.float32),
+    )
     graph_s = time.perf_counter() - start
 
     start = time.perf_counter()
-    embedding = model.fit_transform(X)
+    embedding = model.fit_transform(_dense(X))
     return Run(np.asarray(embedding), time.perf_counter() - start, graph_s)
 
 
@@ -157,10 +165,12 @@ RUNNERS: dict[str, Callable[..., Run]] = {
     "opentsne": _cpu_baseline(
         "openTSNE", lambda m, o, seed: m.TSNE(random_state=seed, n_jobs=-1, **o)
     ),
-    "pacmap": _cpu_baseline("pacmap", lambda m, o, seed: m.PaCMAP(random_state=seed, **o)),
-    "trimap": _trimap_on_exact_graph,
+    "pacmap": _cpu_baseline(
+        "pacmap", lambda m, o, seed: m.PaCMAP(random_state=seed, **o), dense=True
+    ),
+    "trimap": _trimap_on_fvhd_graph,
 }
 
 
-def run(method: Method, X: NDArray, seed: int, device: str) -> Run:
+def run(method: Method, X: Any, seed: int, device: str) -> Run:
     return RUNNERS[method.name](X, method.options, seed, device)

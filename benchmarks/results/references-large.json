@@ -1,0 +1,121 @@
+{
+ "meta": {
+  "fvhd": "0.3.1",
+  "commit": "b113e3d9dee428b84814da6db60edadf32e51c3b",
+  "dirty": false,
+  "python": "3.14.5",
+  "torch": "2.10.0",
+  "platform": "Darwin arm64",
+  "baselines": {
+   "umap-learn": "0.6.0",
+   "openTSNE": "1.0.4",
+   "pacmap": "0.9.1",
+   "trimap": "1.2.0"
+  }
+ },
+ "settings": {
+  "device": "cpu",
+  "seeds": 1,
+  "max_samples": 11000000,
+  "pca": 50,
+  "anchors": 1000
+ },
+ "runs": [
+  {
+   "dataset": "emnist-byclass",
+   "n": 814255,
+   "dims": 50,
+   "method": "pacmap",
+   "seed": 0,
+   "graph_s": null,
+   "embed_s": 121.455,
+   "scores": {
+    "cf2": 0.67059,
+    "cf10": 0.67045,
+    "cf100": 0.66925,
+    "cf": 0.66991,
+    "auc_rnx": 0.17439,
+    "qnx15": 0.0376,
+    "trust15": 0.94854,
+    "cont15": 0.98343,
+    "trust50": 0.94697,
+    "cont50": 0.97488,
+    "auc_gnn": 0.03264,
+    "triplet": 0.59784,
+    "spearman": 0.26614
+   }
+  },
+  {
+   "dataset": "emnist-byclass",
+   "n": 814255,
+   "dims": 50,
+   "method": "trimap",
+   "seed": 0,
+   "graph_s": 8.709,
+   "embed_s": 118.074,
+   "scores": {
+    "cf2": 0.58814,
+    "cf10": 0.5881,
+    "cf100": 0.58706,
+    "cf": 0.58765,
+    "auc_rnx": 0.15539,
+    "qnx15": 0.02667,
+    "trust15": 0.90644,
+    "cont15": 0.98469,
+    "trust50": 0.90524,
+    "cont50": 0.97489,
+    "auc_gnn": -0.02971,
+    "triplet": 0.59326,
+    "spearman": 0.15377
+   }
+  },
+  {
+   "dataset": "higgs",
+   "n": 11000000,
+   "dims": 28,
+   "method": "pacmap",
+   "seed": 0,
+   "graph_s": null,
+   "embed_s": 5293.092,
+   "scores": {
+    "cf2": 0.52831,
+    "cf10": 0.52815,
+    "cf100": 0.52809,
+    "cf": 0.52813,
+    "auc_rnx": 0.07274,
+    "qnx15": 0.00073,
+    "trust15": 0.8197,
+    "cont15": 0.97323,
+    "trust50": 0.82225,
+    "cont50": 0.96427,
+    "auc_gnn": -0.047,
+    "triplet": 0.58112,
+    "spearman": 0.18653
+   }
+  },
+  {
+   "dataset": "higgs",
+   "n": 11000000,
+   "dims": 28,
+   "method": "trimap",
+   "seed": 0,
+   "graph_s": 175.138,
+   "embed_s": 5995.581,
+   "scores": {
+    "cf2": 0.52365,
+    "cf10": 0.52355,
+    "cf100": 0.52349,
+    "cf": 0.52352,
+    "auc_rnx": 0.07603,
+    "qnx15": 0.001,
+    "trust15": 0.82381,
+    "cont15": 0.96954,
+    "trust50": 0.82351,
+    "cont50": 0.95992,
+    "auc_gnn": -0.04723,
+    "triplet": 0.6017,
+    "spearman": 0.27185
+   }
+  }
+ ]
+}
