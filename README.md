@@ -119,12 +119,14 @@ Every epoch costs O(N), so FVHD scales to large data. One seed each, every metho
 | HIGGS, 11,000,000 × 28 | FVHD | 0.544 | 0.107 | **0.666** | **0.566** | **374 s** | 165 s |
 | | UMAP | 0.532 | 0.073 | 0.552 | 0.106 | 814 s | – |
 | | t-SNE | **0.562** | **0.112** | 0.562 | 0.113 | 5.1 h | – |
+| | PaCMAP | 0.528 | 0.073 | 0.581 | 0.187 | 1.5 h | – |
+| | TriMap | 0.524 | 0.076 | 0.602 | 0.272 | 1.7 h | – |
 
 - `spearman`: rank correlation between the distances of random pairs before and after; global structure
 
-On the CPU, FVHD is 4.7 times faster than UMAP and 24 times faster than t-SNE on EMNIST ByClass. On HIGGS it is 2.2 times faster than UMAP and 49 times faster than t-SNE, and keeps far more of the global structure. PaCMAP and TriMap take about 7 times as long as FVHD on EMNIST ByClass and score below it on every measure. On MPS FVHD runs 2.3–2.5 times faster still, with scores within 0.002 of the CPU. No method separates the HIGGS classes: `cf10` stays near 0.53, the share of signal events.
+On the CPU, FVHD is 4.7 times faster than UMAP and 24 times faster than t-SNE on EMNIST ByClass. On HIGGS it is 2.2 times faster than UMAP and 49 times faster than t-SNE, and keeps far more of the global structure. PaCMAP and TriMap take about 7 times as long as FVHD on EMNIST ByClass and 14–17 times as long on HIGGS, and score below it on every measure on both. On MPS FVHD runs 2.3–2.5 times faster still, with scores within 0.002 of the CPU. No method separates the HIGGS classes: `cf10` stays near 0.53, the share of signal events.
 
-FVHD's times include the neighbour search (4.8 s on EMNIST ByClass, 76 s on HIGGS). An epoch of 1,000,000 points takes 6.5 ms on the CPU and 0.9 ms on MPS; see [Performance](https://github.com/langMonk/FVHD/wiki/Performance). On HIGGS, the FVHD run peaked at about 28 GB of memory on the CPU and on MPS, scoring included. The full tables are in [`benchmarks/results`](https://github.com/langMonk/FVHD/tree/main/benchmarks/results): `emnist-byclass.md` and `higgs.md`, with FVHD on the CPU in `emnist-byclass-cpu.md` and `higgs-cpu.md`, and PaCMAP and TriMap in `references-large.md`.
+FVHD's times include the neighbour search (4.8 s on EMNIST ByClass, 76 s on HIGGS). An epoch of 1,000,000 points takes 6.5 ms on the CPU and 0.9 ms on MPS; see [Performance](https://github.com/langMonk/FVHD/wiki/Performance). On HIGGS, the FVHD run peaked at about 28 GB of memory on the CPU and on MPS, scoring included. PaCMAP and TriMap each peaked at about 49 GB, more than the laptop's 36 GB, so part of their runs went to swap. The full tables are in [`benchmarks/results`](https://github.com/langMonk/FVHD/tree/main/benchmarks/results): `emnist-byclass.md` and `higgs.md`, with FVHD on the CPU in `emnist-byclass-cpu.md` and `higgs-cpu.md`, and PaCMAP and TriMap in `references-large.md`.
 
 ## Sparse data
 

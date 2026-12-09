@@ -68,6 +68,54 @@
     "triplet": 0.59326,
     "spearman": 0.15377
    }
+  },
+  {
+   "dataset": "higgs",
+   "n": 11000000,
+   "dims": 28,
+   "method": "pacmap",
+   "seed": 0,
+   "graph_s": null,
+   "embed_s": 5293.092,
+   "scores": {
+    "cf2": 0.52831,
+    "cf10": 0.52815,
+    "cf100": 0.52809,
+    "cf": 0.52813,
+    "auc_rnx": 0.07274,
+    "qnx15": 0.00073,
+    "trust15": 0.8197,
+    "cont15": 0.97323,
+    "trust50": 0.82225,
+    "cont50": 0.96427,
+    "auc_gnn": -0.047,
+    "triplet": 0.58112,
+    "spearman": 0.18653
+   }
+  },
+  {
+   "dataset": "higgs",
+   "n": 11000000,
+   "dims": 28,
+   "method": "trimap",
+   "seed": 0,
+   "graph_s": 175.138,
+   "embed_s": 5995.581,
+   "scores": {
+    "cf2": 0.52365,
+    "cf10": 0.52355,
+    "cf100": 0.52349,
+    "cf": 0.52352,
+    "auc_rnx": 0.07603,
+    "qnx15": 0.001,
+    "trust15": 0.82381,
+    "cont15": 0.96954,
+    "trust50": 0.82351,
+    "cont50": 0.95992,
+    "auc_gnn": -0.04723,
+    "triplet": 0.6017,
+    "spearman": 0.27185
+   }
   }
  ]
 }
