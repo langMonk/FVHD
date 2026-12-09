@@ -1,6 +1,6 @@
 [project]
 name = "fvhd"
-version = "0.3.1"
+version = "0.3.2"
 description = "Fast force-directed embedding of nearest-neighbour graphs: visualise millions of high-dimensional points on the CPU, CUDA or Apple silicon"
 authors = [
     { name = "Bartosz Minch", email = "minch@agh.edu.pl" },
