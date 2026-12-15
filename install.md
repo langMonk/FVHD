@@ -50,12 +50,11 @@ These are the CI checks. All must pass before a pull request:
 uv lock --check
 uv run ruff check .
 uv run ruff format --check .
-uvx ty check
+uv run ty check
 uv run pytest -q
 ```
 
 - `uv lock --check` fails when `pyproject.toml` changed without `uv lock`. Run `uv lock` and commit `uv.lock` with it.
-- `uvx ty check` runs the latest ty, like CI and the pre-commit hook. The ty pinned in `uv.lock` is older and reports a false positive in `fvhd/engine.py`, so `uv run ty check` fails.
 - Fix formatting with `uv run ruff format .`; lines are at most 100 characters.
 - `tests/test_packaging.py` compares the defaults in the README's options table with `fvhd/config.py`. Change both together.
 - GPU tests skip themselves without hardware: MPS needs Apple silicon, CUDA needs an NVIDIA GPU and the NVRTC library (`libnvrtc.so`), which ships with the CUDA build of PyTorch. Tests that need Numba or PyNNDescent skip without the `fast` extra; install it so they run.
